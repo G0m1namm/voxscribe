@@ -347,3 +347,37 @@ def test_a_running_job_shows_the_stopping_card_once_stop_was_asked():
     assert "Stopping…" in card and len(skipped) == 2
     release.set()
     gen.close()
+
+
+def test_a_job_that_stops_moving_writes_what_it_is_doing_to_the_log(monkeypatch, caplog):
+    import queue
+
+    monkeypatch.setattr(app, "STALL_SECONDS", 0.3)
+    release = threading.Event()
+
+    def stuck_in_detection():
+        release.wait()
+
+    thread = threading.Thread(target=stuck_in_detection, daemon=True)
+    thread.start()
+    gen = app._stream_job("en", thread, queue.Queue(), 1, ["read", "save"], threading.Event())
+    with caplog.at_level("WARNING", logger="voxscribe"):
+        deadline = time.monotonic() + 5
+        while "No progress" not in caplog.text and time.monotonic() < deadline:
+            next(gen)
+    release.set()
+    gen.close()
+    assert "No progress" in caplog.text and "stuck_in_detection" in caplog.text
+    assert caplog.text.count("No progress") == 1  # once per quiet spell, not every half second
+
+
+def test_a_failed_job_is_written_to_the_log_with_its_traceback(caplog):
+    def broken(**_kw):
+        raise ValueError("boom in the speech model")
+
+    outcome = {}
+    with caplog.at_level("INFO", logger="voxscribe"):
+        app._run_logged("Transcribe", broken, outcome, input_path=Path("/x/talk.mp4"), model="tiny")
+    assert isinstance(outcome["err"], ValueError)
+    assert "talk.mp4" in caplog.text and "/x/" not in caplog.text
+    assert "Transcribe job failed" in caplog.text and "boom in the speech model" in caplog.text

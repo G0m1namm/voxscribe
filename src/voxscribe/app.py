@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import logging
 import os
 import queue
 import shutil
@@ -10,6 +11,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import gradio as gr
@@ -33,6 +35,7 @@ from .i18n import (
     short_name,
     t,
 )
+from .logs import thread_stacks
 from .pipeline import JobCancelled, NoSpeechError, PipelineResult, run_pipeline
 from .progress import (
     JobProgress,
@@ -211,12 +214,40 @@ def stop_job(session: str, tab: str) -> bool:
     return True
 
 
+log = logging.getLogger(__name__)
+
+# A job that reports nothing for this long gets a snapshot of every thread in the log file.
+STALL_SECONDS = 300.0
+
+
+def _run_logged(tab: str, job, outcome: dict, **params) -> None:
+    """Run ``job(**params)`` in a worker, keeping its result or error in ``outcome`` and the log."""
+    shown = {k: (Path(v).name if k == "input_path" else v) for k, v in params.items()}
+    shown.pop("on_stage", None)
+    log.info("%s job started: %s", tab, shown)
+    start = time.monotonic()
+    try:
+        outcome["res"] = job(**params)
+        log.info("%s job finished in %.1f s", tab, time.monotonic() - start)
+    except JobCancelled as exc:
+        log.info("%s job stopped by the user after %.1f s", tab, time.monotonic() - start)
+        outcome["err"] = exc
+    except Exception as exc:  # reported to the user in plain words by the caller
+        log.exception("%s job failed after %.1f s", tab, time.monotonic() - start)
+        outcome["err"] = exc
+
+
 def _stage_reporter(cancel: threading.Event, events: queue.Queue, progress, lang: str):
     """The ``on_stage`` callback of a worker: stops on request, else queues the report."""
+    start = time.monotonic()
+    last = {"key": None}
 
     def on_stage(frac, key, extra):
         if cancel.is_set() and key != "done":  # a finished job has nothing left to stop
             raise JobCancelled
+        if key != last["key"]:
+            last["key"] = key
+            log.info("step %s (at %.1f s)", key, time.monotonic() - start)
         events.put((key, extra))
         progress(frac, desc=t(lang, "s_saving" if key == "done" else f"s_{key}"))
 
@@ -234,14 +265,23 @@ def _stream_job(
     """Yield progress cards (plus ``n_skip`` untouched outputs) until the worker thread ends."""
     skip_rest = [gr.skip()] * n_skip
     card = JobProgress(lang, steps)
+    last_event = time.monotonic()
+    stall_logged = False
     try:
         while thread.is_alive() or not events.empty():
             try:
                 card.feed(*events.get(timeout=0.5))
                 while not events.empty():
                     card.feed(*events.get_nowait())
+                last_event, stall_logged = time.monotonic(), False
             except queue.Empty:
-                pass
+                if not stall_logged and time.monotonic() - last_event > STALL_SECONDS:
+                    stall_logged = True  # once per quiet spell
+                    log.warning(
+                        "No progress for %.0f s. What VoxScribe is doing:\n%s",
+                        STALL_SECONDS,
+                        thread_stacks(),
+                    )
             if cancel.is_set():
                 yield (render_stopping(lang, card.elapsed), *skip_rest)
             else:
@@ -288,15 +328,15 @@ def process_clean(
     outcome: dict = {}
 
     def worker():
-        try:
-            outcome["res"] = run_clean(
-                in_path,
-                strength=strength if strength in STRENGTHS else DEFAULT_STRENGTH,
-                even_out=bool(even_out),
-                on_stage=_stage_reporter(cancel, events, progress, lang),
-            )
-        except Exception as exc:  # reported below in plain words
-            outcome["err"] = exc
+        _run_logged(
+            "Clean",
+            run_clean,
+            outcome,
+            input_path=in_path,
+            strength=strength if strength in STRENGTHS else DEFAULT_STRENGTH,
+            even_out=bool(even_out),
+            on_stage=_stage_reporter(cancel, events, progress, lang),
+        )
 
     thread = threading.Thread(target=worker, daemon=True)
     thread.start()
@@ -348,18 +388,18 @@ def process_transcribe(
     outcome: dict = {}
 
     def worker():
-        try:
-            outcome["res"] = run_pipeline(
-                in_path,
-                clean=bool(clean_audio),
-                strength=float(strength_v),
-                model=model_v,
-                language=None if source_v in (None, "auto") else source_v,
-                targets=list(targets or []),
-                on_stage=_stage_reporter(cancel, events, progress, lang),
-            )
-        except Exception as exc:  # reported below in plain words
-            outcome["err"] = exc
+        _run_logged(
+            "Transcribe",
+            run_pipeline,
+            outcome,
+            input_path=in_path,
+            clean=bool(clean_audio),
+            strength=float(strength_v),
+            model=model_v,
+            language=None if source_v in (None, "auto") else source_v,
+            targets=list(targets or []),
+            on_stage=_stage_reporter(cancel, events, progress, lang),
+        )
 
     thread = threading.Thread(target=worker, daemon=True)
     thread.start()

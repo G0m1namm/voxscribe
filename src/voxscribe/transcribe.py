@@ -1,8 +1,13 @@
-"""Speech-to-text with faster-whisper (model cache, CUDA -> CPU fallback)."""
+"""Speech-to-text with faster-whisper (model cache, checked GPU use, CPU fallback)."""
 
 from __future__ import annotations
 
+import logging
+import os
+import subprocess
+import sys
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -14,6 +19,17 @@ from .download import BytesFn, snapshot_download_with_progress
 # (fraction 0..1, seconds of audio done, text of the segment just finished)
 ProgressFn = Callable[[float, float, str], None]
 LanguageFn = Callable[[str], None]
+
+log = logging.getLogger(__name__)
+
+# How long the separate GPU check may take before the CPU is used instead (loading a big model
+# onto the GPU for the first time can take a minute).
+GPU_CHECK_TIMEOUT = 180.0
+
+# The spoken language is found from the speech in the first 10 minutes. Scanning the whole file
+# for speech first took minutes on long videos and slow computers; when the start has no speech
+# at all, the speech model finds the language itself while it transcribes.
+DETECT_SECONDS = 600
 
 # The files faster-whisper downloads for a model (see ``faster_whisper.utils.download_model``).
 MODEL_FILES = [
@@ -50,6 +66,7 @@ class TranscriptResult:
 
 _models: dict[tuple[str, str], object] = {}
 _lock = threading.Lock()
+_gpu_ok: bool | None = None  # result of the GPU check, done once per run
 
 
 def cuda_available() -> bool:
@@ -102,25 +119,61 @@ def _load(size: str, device: str):
     return WhisperModel(resolve_model_path(size), device=device, compute_type=compute_type)
 
 
+def _check_gpu(model_path: str) -> bool:
+    """True when a separate process could run the model on the GPU within the time limit."""
+    cmd = [sys.executable, "-m", "voxscribe.gpucheck", model_path]
+    start = time.monotonic()
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=GPU_CHECK_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        log.warning("GPU check took more than %.0f s: using the CPU", GPU_CHECK_TIMEOUT)
+        return False
+    except Exception:
+        log.warning("GPU check could not start: using the CPU", exc_info=True)
+        return False
+    took = time.monotonic() - start
+    if done.returncode == 0:
+        log.info("GPU check passed in %.1f s: using the NVIDIA GPU", took)
+        return True
+    tail = (done.stderr or done.stdout or "").strip()[-1500:]
+    log.warning("GPU check failed (exit code %s): using the CPU\n%s", done.returncode, tail)
+    return False
+
+
+def gpu_usable(size: str) -> bool:
+    """Whether to run Whisper on the NVIDIA GPU. ``VOXSCRIBE_DEVICE=cpu|cuda`` overrides it."""
+    global _gpu_ok
+    choice = os.environ.get("VOXSCRIBE_DEVICE", "").strip().lower()
+    if choice == "cpu":
+        return False
+    if not cuda_available():
+        return False
+    if choice == "cuda":
+        return True
+    if _gpu_ok is None:
+        _gpu_ok = _check_gpu(resolve_model_path(size))
+    return _gpu_ok
+
+
 def get_model(size: str, force_cpu: bool = False):
-    """Load (once) and return the Whisper model; try CUDA first, fall back to CPU int8."""
+    """Load (once) and return the Whisper model: on the GPU when it really works, else CPU int8."""
     if size not in WHISPER_SIZES:
         raise ValueError(f"Unknown model '{size}'. Choose one of: {', '.join(WHISPER_SIZES)}")
     with _lock:
-        if not force_cpu and cuda_available() and (size, "cuda") in _models:
-            return _models[(size, "cuda")]
-        if (size, "cpu") in _models and (force_cpu or not cuda_available()):
-            return _models[(size, "cpu")]
-        if not force_cpu and cuda_available():
+        device = "cuda" if not force_cpu and gpu_usable(size) else "cpu"
+        if (size, device) in _models:
+            return _models[(size, device)]
+        if device == "cuda":
             try:
                 model = _load(size, "cuda")
                 _models[(size, "cuda")] = model
                 return model
             except Exception:
-                pass  # missing CUDA libraries etc. -> CPU
-        model = _load(size, "cpu")
-        _models[(size, "cpu")] = model
-        return model
+                log.warning("Could not load the model on the GPU: using the CPU", exc_info=True)
+        if (size, "cpu") not in _models:
+            log.info("Loading the %s speech model on the CPU", size)
+            _models[(size, "cpu")] = _load(size, "cpu")
+        return _models[(size, "cpu")]
 
 
 def _once(fn: Callable[[str], None] | None) -> Callable[[str], None] | None:
@@ -193,8 +246,13 @@ def transcribe(
     if lang is None:
         # Detect first so we can steer Chinese towards Simplified characters.
         try:
-            lang, detected_prob, _ = model.detect_language(audio, vad_filter=True)
+            start = time.monotonic()
+            head = audio[: DETECT_SECONDS * 16_000]
+            lang, detected_prob, _ = model.detect_language(head, vad_filter=True)
+            took = time.monotonic() - start
+            log.info("Language %s (%.2f) found in %.1f s", lang, detected_prob, took)
         except Exception:
+            log.info("No language found in the first minutes; the speech model will find it")
             lang = None
         if lang is not None and notify:
             notify(lang)
@@ -202,9 +260,10 @@ def transcribe(
     try:
         result = _run(model, audio, lang, prompt, progress, notify)
     except RuntimeError:
-        # CUDA libraries are sometimes only found at inference time: retry on CPU.
-        if not cuda_available():
+        # A GPU that passed the check can still fail on a real file: retry on the CPU.
+        if not gpu_usable(model_size):
             raise
+        log.warning("Transcription failed on the GPU: retrying on the CPU", exc_info=True)
         cpu_model = get_model(model_size, force_cpu=True)
         result = _run(cpu_model, audio, lang, prompt, progress, notify)
     if language is None and lang is not None:

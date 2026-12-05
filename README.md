@@ -178,10 +178,20 @@ In `~/VoxScribe/outputs/` (Windows: `%USERPROFILE%\VoxScribe\outputs`), one fold
 ## Speed and GPU
 
 VoxScribe works on any computer using the CPU (on Apple Silicon Macs too). If you have an NVIDIA
-graphics card with CUDA drivers installed on Windows or Linux, it is used automatically (float16),
-which is much faster; if the GPU cannot be used it falls back to the CPU without asking you
-anything. Roughly, on a modern laptop CPU the `small` model transcribes about as fast as the
+graphics card on Windows or Linux, VoxScribe first checks, in a separate process, that the speech
+model really runs on it (this needs NVIDIA's CUDA 12 cuBLAS and cuDNN 9 libraries, not only the
+driver). If the check passes the GPU is used (float16), which is much faster; if it fails, crashes
+or takes more than 3 minutes, the CPU is used without asking you anything. To choose yourself, set
+`VOXSCRIBE_DEVICE=cpu` or `VOXSCRIBE_DEVICE=cuda` before starting the app. Roughly, on a modern laptop CPU the `small` model transcribes about as fast as the
 audio plays or faster.
+
+## When something goes wrong
+
+VoxScribe keeps a log in the `logs` folder next to your outputs (`~/VoxScribe/logs` on Mac and
+Linux, `C:\Users\<you>\VoxScribe\logs` on Windows). `voxscribe.log` lists every step of every
+job with its time, any error with its details, and, if a job stops moving for 5 minutes, what the
+app was doing at that moment. `crash.log` holds the report written when the app itself crashes.
+Send both files when you ask for help.
 
 ## Privacy
 

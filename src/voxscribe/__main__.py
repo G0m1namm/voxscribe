@@ -57,6 +57,13 @@ def main(argv: list[str] | None = None) -> int:
         print("Everything VoxScribe needs is installed.")
         return 0
 
+    from .logs import disable_console_quick_edit, setup_logging
+
+    disable_console_quick_edit()
+    log_file = setup_logging()
+    if log_file is not None:
+        print(f"Log file (send it if something goes wrong): {log_file}", flush=True)
+
     if args.download_models:
         from .models import download_models
 

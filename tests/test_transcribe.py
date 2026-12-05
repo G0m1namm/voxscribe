@@ -83,3 +83,69 @@ def test_a_callback_that_raises_stops_transcription(monkeypatch, audio):
 
     with pytest.raises(Stop):
         transcribe.transcribe(audio, "tiny", "es", stop)
+
+
+class Done:
+    def __init__(self, code):
+        self.returncode, self.stdout, self.stderr = code, "", "cublas64_12.dll not found"
+
+
+@pytest.fixture
+def gpu_machine(monkeypatch):
+    """A computer that shows an NVIDIA GPU; models load as ('size', device) tuples."""
+    monkeypatch.setattr(transcribe, "_models", {})
+    monkeypatch.setattr(transcribe, "_gpu_ok", None)
+    monkeypatch.setattr(transcribe, "cuda_available", lambda: True)
+    monkeypatch.setattr(transcribe, "resolve_model_path", lambda size, on_bytes=None: "/m")
+    monkeypatch.setattr(transcribe, "_load", lambda size, device: (size, device))
+    monkeypatch.delenv("VOXSCRIBE_DEVICE", raising=False)
+    calls = []
+
+    def run_check(code=None, timeout=False):
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            if timeout:
+                raise transcribe.subprocess.TimeoutExpired(cmd, kw["timeout"])
+            return Done(code)
+
+        monkeypatch.setattr(transcribe.subprocess, "run", fake_run)
+        return calls
+
+    return run_check
+
+
+def test_a_gpu_that_fails_the_separate_check_is_not_used(gpu_machine):
+    calls = gpu_machine(code=3221226505)  # how Windows reports a crash
+    assert transcribe.get_model("small") == ("small", "cpu")
+    assert transcribe.get_model("small") == ("small", "cpu")
+    assert len(calls) == 1 and calls[0][1:3] == ["-m", "voxscribe.gpucheck"]
+
+
+def test_a_gpu_check_that_hangs_falls_back_to_the_cpu(gpu_machine):
+    gpu_machine(timeout=True)
+    assert transcribe.get_model("small") == ("small", "cpu")
+
+
+def test_a_gpu_that_passes_the_check_is_used(gpu_machine):
+    gpu_machine(code=0)
+    assert transcribe.get_model("small") == ("small", "cuda")
+    assert transcribe.get_model("small", force_cpu=True) == ("small", "cpu")
+
+
+def test_voxscribe_device_cpu_skips_the_gpu_and_its_check(gpu_machine, monkeypatch):
+    calls = gpu_machine(code=0)
+    monkeypatch.setenv("VOXSCRIBE_DEVICE", "cpu")
+    assert transcribe.get_model("small") == ("small", "cpu") and calls == []
+
+
+def test_the_language_is_found_from_the_first_ten_minutes_only(monkeypatch):
+    model = FakeModel(detected="es")
+    heard = []
+    original = model.detect_language
+    model.detect_language = lambda audio, vad_filter=True: (
+        heard.append(audio.size) or original(audio)
+    )
+    monkeypatch.setattr(transcribe, "get_model", lambda size, force_cpu=False: model)
+    long_audio = np.zeros(16_000 * 60 * 30, np.float32)  # 30 minutes
+    transcribe.transcribe(long_audio, "tiny", None)
+    assert heard == [16_000 * transcribe.DETECT_SECONDS]
