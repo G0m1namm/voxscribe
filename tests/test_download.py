@@ -1,5 +1,9 @@
 """Byte progress of model downloads, with huggingface_hub's snapshot_download replaced."""
 
+import os
+import subprocess
+import sys
+
 import huggingface_hub
 import pytest
 
@@ -268,3 +272,21 @@ def test_nllb_download_goes_through_the_progress_hook(monkeypatch, tmp_path):
     cb = lambda d, t: None  # noqa: E731
     assert translate.resolve_nllb_path(cb) == tmp_path
     assert seen == {"repo": translate.NLLB_REPO, "on_bytes": cb}
+
+
+def _xet_setting_after_import(env):
+    code = "import voxscribe, huggingface_hub.constants as c;print(c.HF_HUB_DISABLE_XET)"
+    out = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True
+    )
+    return out.stdout.strip()
+
+
+def test_hf_xet_is_off_so_a_stalled_download_errors_instead_of_hanging():
+    env = {k: v for k, v in os.environ.items() if k != "HF_HUB_DISABLE_XET"}
+    assert _xet_setting_after_import(env) == "True"
+
+
+def test_hf_xet_setting_chosen_by_the_user_is_kept():
+    env = {**os.environ, "HF_HUB_DISABLE_XET": "0"}
+    assert _xet_setting_after_import(env) == "False"
