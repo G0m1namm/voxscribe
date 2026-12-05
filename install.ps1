@@ -3,14 +3,15 @@
 #   powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/G0m1namm/voxscribe/main/install.ps1 | iex"
 #
 # What it does:
-#   1. installs uv (a small Python manager) if it is missing, and the Microsoft
-#      Visual C++ Runtime if it is missing or too old (Windows asks for permission once)
-#   2. downloads VoxScribe into %USERPROFILE%\VoxScribe\app (an older copy is replaced;
+#   1. installs uv (a small Python manager) if it is missing
+#   2. installs the Microsoft Visual C++ Runtime if it is missing or too old
+#      (Windows asks for permission once)
+#   3. downloads VoxScribe into %USERPROFILE%\VoxScribe\app (an older copy is replaced;
 #      %USERPROFILE%\VoxScribe\outputs is never touched)
-#   3. installs the dependencies (uv downloads Python 3.12 by itself)
-#   4. downloads the speech and translation models (about 1 GB)
-#   5. creates VoxScribe.bat and a "VoxScribe" shortcut on your Desktop
-#   6. starts VoxScribe in your browser
+#   4. installs the dependencies (uv downloads Python 3.12 by itself) and checks they load
+#   5. downloads the speech and translation models (about 1 GB)
+#   6. creates VoxScribe.bat and a "VoxScribe" shortcut on your Desktop, then starts
+#      VoxScribe in your browser
 #
 # Environment variables (all optional):
 #   VOXSCRIBE_SOURCE_DIR     use this local folder instead of downloading (CI / testing)
@@ -43,29 +44,41 @@ function Get-VoxScribeVCRuntimeVersion {
         'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64',
         'HKLM:\SOFTWARE\WOW6432Node\Microsoft\VisualStudio\14.0\VC\Runtimes\x64'
     )
+    # Anything unreadable counts as "not installed": installing it again is harmless.
     foreach ($key in $keys) {
-        $r = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
-        if ($r -and $r.Installed -eq 1) {
-            return [version]('{0}.{1}.{2}' -f $r.Major, $r.Minor, $r.Bld)
+        try {
+            $r = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
+            if ($r -and $r.Installed -eq 1) {
+                return [version]('{0}.{1}.{2}' -f $r.Major, $r.Minor, $r.Bld)
+            }
+        }
+        catch {
+            # Unexpected value in the registry; try the next place.
         }
     }
     # Fall back to the DLL itself (some installs do not write the registry key).
-    $dll = Join-Path $env:SystemRoot 'System32\msvcp140_1.dll'
-    if (Test-Path $dll) {
-        $info = (Get-Item $dll).VersionInfo
-        return [version]('{0}.{1}.{2}' -f $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart)
+    try {
+        $dll = Join-Path $env:SystemRoot 'System32\msvcp140_1.dll'
+        if (Test-Path $dll) {
+            $info = (Get-Item $dll).VersionInfo
+            return [version]('{0}.{1}.{2}' -f $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart)
+        }
+    }
+    catch {
+        # Could not read the file version.
     }
     return $null
 }
 
 function Install-VoxScribeVCRuntime {
     # The speech engine needs the Visual C++ Runtime 14.40 or newer (older ones crash).
+    # Returns $true when Windows needs a restart to finish the update.
     param([string]$Stage)
     $minimum = [version]'14.40.0'
     $current = Get-VoxScribeVCRuntimeVersion
     if ($current -and $current -ge $minimum -and $env:VOXSCRIBE_FORCE_VCREDIST -ne '1') {
         Write-Host ('Microsoft Visual C++ Runtime is already installed (' + $current + ').')
-        return
+        return $false
     }
     if ($current -and $current -ge $minimum) {
         Write-Host ('Reinstalling the Microsoft Visual C++ Runtime ' + $current + ' (VOXSCRIBE_FORCE_VCREDIST=1).')
@@ -85,11 +98,34 @@ function Install-VoxScribeVCRuntime {
     catch {
         throw 'the Microsoft Visual C++ Runtime was not installed (permission was not given). Run the command again and click "Yes" when Windows asks.'
     }
-    # 0 = done, 3010 = done (restart suggested), 1638 = a newer version is already installed.
-    if (@(0, 3010, 1638) -notcontains $proc.ExitCode) {
-        throw ('the Microsoft Visual C++ Runtime installer failed (code ' + $proc.ExitCode + '). You can install it by hand from https://aka.ms/vs/17/release/vc_redist.x64.exe and run the command again.')
+    $code = $proc.ExitCode
+    # 0 = done, 1638 = a newer version is already installed, 3010 = done after a restart.
+    if ($code -eq 1618) {
+        throw 'Windows is busy installing something else (often Windows Update). Wait a few minutes, then run the command again.'
+    }
+    if (@(0, 3010, 1638) -notcontains $code) {
+        throw ('the Microsoft Visual C++ Runtime installer failed (code ' + $code + '). You can install it by hand from https://aka.ms/vs/17/release/vc_redist.x64.exe and run the command again.')
+    }
+    if ($code -eq 3010) {
+        Write-Host 'Microsoft Visual C++ Runtime is installed. Windows needs a restart to finish.'
+        return $true
     }
     Write-Host 'Microsoft Visual C++ Runtime is installed.'
+    return $false
+}
+
+function Test-VoxScribeSupportedPC {
+    # The speech engine is only published for 64-bit Intel/AMD Windows.
+    $arch = $env:PROCESSOR_ARCHITECTURE
+    if ($env:PROCESSOR_ARCHITEW6432) {
+        $arch = $env:PROCESSOR_ARCHITEW6432
+    }
+    if ($arch -eq 'ARM64') {
+        throw 'this PC has an ARM processor. VoxScribe works on Windows PCs with an Intel or AMD processor, and on Macs.'
+    }
+    if ($arch -eq 'x86') {
+        throw 'this PC runs 32-bit Windows. VoxScribe needs 64-bit Windows.'
+    }
 }
 
 function Install-VoxScribe {
@@ -110,7 +146,10 @@ function Install-VoxScribe {
     $launcher = Join-Path $root 'VoxScribe.bat'
     $stage = Join-Path ([IO.Path]::GetTempPath()) ('voxscribe-install-' + [Guid]::NewGuid().ToString('N'))
 
+    $needsRestart = $false
     try {
+        Test-VoxScribeSupportedPC
+
         # ------------------------------------------------------------ 1. uv
         Write-Host ''
         Write-Host '==> Step 1 of 6: checking uv'
@@ -132,7 +171,8 @@ function Install-VoxScribe {
         # ------------------------------------------------------------ 2. Visual C++ Runtime
         Write-Host ''
         Write-Host '==> Step 2 of 6: checking the Microsoft Visual C++ Runtime'
-        Install-VoxScribeVCRuntime -Stage $stage
+        # Keep only the function's last value, in case anything else was written to the output.
+        $needsRestart = (@(Install-VoxScribeVCRuntime -Stage $stage) | Select-Object -Last 1) -eq $true
 
         # ------------------------------------------------------------ 3. app files
         Write-Host ''
@@ -249,7 +289,12 @@ function Install-VoxScribe {
         Write-Host ('  Start it again any time with the Desktop shortcut, or by opening: ' + $launcher)
         Write-Host ('  Your transcripts are saved in: ' + (Join-Path $root 'outputs'))
 
-        if ($env:VOXSCRIBE_NO_LAUNCH -eq '1') {
+        if ($needsRestart) {
+            Write-Host ''
+            Write-Host 'Please restart your computer to finish the Microsoft update, then open VoxScribe' -ForegroundColor Yellow
+            Write-Host 'with the "VoxScribe" shortcut on your Desktop.' -ForegroundColor Yellow
+        }
+        elseif ($env:VOXSCRIBE_NO_LAUNCH -eq '1') {
             Write-Host ''
             Write-Host 'Not starting the app (VOXSCRIBE_NO_LAUNCH=1).'
         }

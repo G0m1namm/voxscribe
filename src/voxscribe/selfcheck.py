@@ -11,7 +11,7 @@ from __future__ import annotations
 import importlib
 import sys
 
-NATIVE_MODULES = ("ctranslate2", "onnxruntime", "av", "soundfile")
+NATIVE_MODULES = ("ctranslate2", "onnxruntime", "av", "soundfile", "sentencepiece")
 
 VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 
@@ -21,7 +21,7 @@ def find_problem() -> str | None:
     for name in NATIVE_MODULES:
         try:
             importlib.import_module(name)
-        except (ImportError, OSError) as exc:
+        except Exception as exc:  # any failure here means the app cannot run
             detail = f"{name}: {exc}"
             if sys.platform == "win32" and "dll" in str(exc).lower():
                 return (

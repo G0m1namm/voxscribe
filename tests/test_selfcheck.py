@@ -51,3 +51,14 @@ def test_cli_exits_with_error_when_a_part_is_missing(monkeypatch, capsys):
     )
     assert cli.main(["--check"]) == 2
     assert "cannot start" in capsys.readouterr().err
+
+
+def test_unexpected_import_errors_are_caught(monkeypatch):
+    monkeypatch.setattr(
+        selfcheck.importlib,
+        "import_module",
+        _fail_on("sentencepiece", RuntimeError("module compiled against a different API")),
+    )
+    msg = selfcheck.find_problem()
+    assert "install command again" in msg
+    assert "sentencepiece" in msg

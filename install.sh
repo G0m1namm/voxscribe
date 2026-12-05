@@ -57,7 +57,8 @@ fi
 say "Step 2 of 5: getting VoxScribe"
 mkdir -p "$ROOT/outputs"
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/voxscribe-install.XXXXXX")"
-trap 'rm -rf "$STAGE"' EXIT INT TERM
+trap 'rm -rf "$STAGE"' EXIT
+trap 'exit 130' INT TERM # stop on Ctrl+C (the EXIT trap still cleans up)
 
 if [ -n "${VOXSCRIBE_SOURCE_DIR:-}" ]; then
     [ -f "$VOXSCRIBE_SOURCE_DIR/pyproject.toml" ] || fail "VOXSCRIBE_SOURCE_DIR does not look like VoxScribe: $VOXSCRIBE_SOURCE_DIR"
