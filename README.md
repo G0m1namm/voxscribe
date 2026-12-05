@@ -172,6 +172,16 @@ Visual C++ Runtime even if it is present). `VOXSCRIBE_HOME` changes where `outpu
 - **Windows: "VoxScribe cannot start because a free Microsoft component is missing".** Install the
   [Microsoft Visual C++ Runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) (open the file,
   click Install), or simply run the install command again.
+- **Windows: "permission denied" or "Access is denied" during the install.** Run the command
+  again and check these, in order:
+  1. When Windows asks for permission, click **Yes**. If it asks for an administrator password you
+     do not have, ask the person who manages the PC to type it.
+  2. Close any VoxScribe window that is still open (the installer also tries to close it).
+  3. Antivirus programs sometimes hold new files for a moment: wait a minute and try again.
+  4. Work or school computers may block installing programs; ask your IT team.
+
+  Everything the installer showed is saved in `%USERPROFILE%\VoxScribe\install-log.txt`; send that
+  file to whoever is helping you.
 - **Windows SmartScreen or antivirus warns about the script.** The installer is a plain text file
   you can read first; choose "Run anyway" only if you trust it.
 - **"Could not read this file."** The file may be damaged or an unsupported format. Try opening it in

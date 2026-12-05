@@ -96,7 +96,10 @@ function Install-VoxScribeVCRuntime {
         $proc = Start-Process -FilePath $exe -ArgumentList '/install', '/quiet', '/norestart' -Verb RunAs -Wait -PassThru
     }
     catch {
-        throw 'the Microsoft Visual C++ Runtime was not installed (permission was not given). Run the command again and click "Yes" when Windows asks.'
+        throw ('Windows did not give permission to install the Microsoft Visual C++ Runtime. ' +
+            'Run the command again and click "Yes" when Windows asks. If Windows asks for an ' +
+            'administrator password you do not have, ask the person who manages this PC to install ' +
+            'https://aka.ms/vs/17/release/vc_redist.x64.exe for you, then run the command again.')
     }
     $code = $proc.ExitCode
     # 0 = done, 1638 = a newer version is already installed, 3010 = done after a restart.
@@ -112,6 +115,52 @@ function Install-VoxScribeVCRuntime {
     }
     Write-Host 'Microsoft Visual C++ Runtime is installed.'
     return $false
+}
+
+function Stop-VoxScribeRunning {
+    # A running VoxScribe locks its files, so the old copy could not be replaced.
+    param([string]$App)
+    $prefix = $App.TrimEnd('\') + '\'
+    $found = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+            $_.ProcessId -ne $PID -and (
+                ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) -or
+                ($_.CommandLine -and $_.CommandLine.IndexOf($prefix, [StringComparison]::OrdinalIgnoreCase) -ge 0))
+        })
+    if ($found.Count -eq 0) {
+        return
+    }
+    Write-Host 'Closing the VoxScribe that is still running...'
+    # taskkill complains on stderr about processes that already ended with their parent;
+    # under 'Stop' Windows PowerShell 5.1 would turn that into an error.
+    $ErrorActionPreference = 'Continue'
+    foreach ($p in $found) {
+        # /T also closes the programs it started.
+        $null = & taskkill.exe /PID $p.ProcessId /T /F 2>&1
+    }
+    $global:LASTEXITCODE = 0
+    Start-Sleep -Seconds 2
+}
+
+function Remove-VoxScribeOldCopy {
+    # Renames the old copy first, so a locked file can never leave it half deleted.
+    param([string]$App, [string]$Root)
+    Stop-VoxScribeRunning -App $App
+    $oldName = 'app-old-' + [Guid]::NewGuid().ToString('N')
+    for ($try = 1; $try -le 5; $try++) {
+        try {
+            Rename-Item -Path $App -NewName $oldName -ErrorAction Stop
+            break
+        }
+        catch {
+            if ($try -eq 5) {
+                throw ('the previous copy of VoxScribe is in use, so it cannot be updated (' +
+                    $_.Exception.Message + '). Close every VoxScribe window, including the black one, ' +
+                    'then run the command again. If it still happens, restart the computer and try again.')
+            }
+            Start-Sleep -Seconds 3   # antivirus programs often hold new files for a moment
+        }
+    }
+    Remove-Item -Recurse -Force (Join-Path $Root $oldName) -ErrorAction SilentlyContinue
 }
 
 function Test-VoxScribeSupportedPC {
@@ -145,6 +194,18 @@ function Install-VoxScribe {
     $app = Join-Path $root 'app'
     $launcher = Join-Path $root 'VoxScribe.bat'
     $stage = Join-Path ([IO.Path]::GetTempPath()) ('voxscribe-install-' + [Guid]::NewGuid().ToString('N'))
+    $log = Join-Path $root 'install-log.txt'
+
+    # Keep a copy of everything shown, so a failed install can be sent to whoever helps.
+    $logging = $false
+    try {
+        New-Item -ItemType Directory -Force -Path $root | Out-Null
+        Start-Transcript -Path $log -Force | Out-Null
+        $logging = $true
+    }
+    catch {
+        # Some hosts cannot record a transcript; the install works without it.
+    }
 
     $needsRestart = $false
     try {
@@ -207,9 +268,12 @@ function Install-VoxScribe {
             Move-Item -Path $top.FullName -Destination $newApp
         }
 
+        # Leftovers from an earlier update that could not be deleted.
+        Get-ChildItem -Path $root -Directory -Filter 'app-old-*' -ErrorAction SilentlyContinue |
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
         if (Test-Path $app) {
             Write-Host ('Replacing the previous copy in ' + $app + ' (your outputs are kept).')
-            Remove-Item -Recurse -Force $app
+            Remove-VoxScribeOldCopy -App $app -Root $root
         }
         Move-Item -Path $newApp -Destination $app
 
@@ -219,12 +283,18 @@ function Install-VoxScribe {
         Push-Location $app
         try {
             $code = Invoke-VoxScribeNative 'uv' @('sync', '--frozen', '--no-dev')
+            if ($code -ne 0) {
+                Write-Host 'That did not work; trying once more in 10 seconds...'
+                Start-Sleep -Seconds 10
+                $code = Invoke-VoxScribeNative 'uv' @('sync', '--frozen', '--no-dev')
+            }
         }
         finally {
             Pop-Location
         }
         if ($code -ne 0) {
-            throw 'could not install the dependencies.'
+            throw ('could not install the dependencies. If the message above says "Access is denied", ' +
+                'your antivirus may be checking the new files: wait a minute and run the command again.')
         }
         Push-Location $app
         try {
@@ -308,11 +378,22 @@ function Install-VoxScribe {
         Write-Host ''
         Write-Host ('Something went wrong: ' + $_.Exception.Message) -ForegroundColor Red
         Write-Host 'You can run the same command again.' -ForegroundColor Red
+        if ($logging) {
+            Write-Host ('If you ask for help, send this file: ' + $log) -ForegroundColor Red
+        }
         throw 'VoxScribe installation failed.'
     }
     finally {
         if (Test-Path $stage) {
             Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+        }
+        if ($logging) {
+            try {
+                Stop-Transcript | Out-Null
+            }
+            catch {
+                # Already stopped.
+            }
         }
     }
 }
