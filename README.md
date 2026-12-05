@@ -5,7 +5,8 @@ Everything runs on your own computer: no cloud, no accounts, no API keys.
 
 VoxScribe cleans background noise, writes the transcript with Whisper
 ([faster-whisper](https://github.com/SYSTRAN/faster-whisper)), and can translate it with
-NLLB-200. You use it from a simple web page that opens in your browser.
+NLLB-200. A second tab, **Clean audio**, turns a video or audio file into a studio-quality voice
+track. You use it from a simple web page that opens in your browser.
 
 ## Install (one line)
 
@@ -28,7 +29,8 @@ The installer does everything for you:
    (Windows asks for permission once: click **Yes**);
 2. puts VoxScribe in `~/VoxScribe/app` (Windows: `%USERPROFILE%\VoxScribe\app`);
 3. installs Python 3.12 and the libraries (you do not need Python installed);
-4. downloads the speech and translation models (about 1 GB, one time);
+4. downloads the speech and translation models and the small noise-removal model (about 1 GB in
+   total, one time);
 5. creates a launcher and opens VoxScribe in your browser.
 
 You do **not** need Python, Git or ffmpeg. You need about 3 GB of free disk space and an
@@ -57,7 +59,7 @@ or directly: `uv sync && uv run voxscribe`.
 
 ## How to use it
 
-The page has three numbered cards. A language switch (English / Espanol) at the top changes the
+The page has two tabs, **Transcribe** and **Clean audio**, each with three numbered cards. A language switch (English / Espanol) at the top changes the
 whole screen; it starts in your computer's language.
 
 1. **Choose your file.** Drag a video or audio file onto the big box, or click it to browse.
@@ -74,6 +76,43 @@ whole screen; it starts in your computer's language.
 When it finishes you see a green **All done!** banner, one tab per language with the text and
 subtle timestamps, a **Copy text** button, a player with the cleaned audio, download buttons for
 every file and an **Open output folder** button.
+
+## Clean audio
+
+The **Clean audio** tab takes a video or audio file and gives you back a professionally cleaned voice
+track: background noise removed, volume evened out and set to YouTube's loudness standard. Use it
+for the audio of a video you are about to upload.
+
+1. **Choose your file** (same as above).
+2. **Options.**
+   - *How much noise to remove*: **Light** keeps some natural room sound, **Medium**
+     (recommended, the default) is a good balance, and **Strong** removes the most noise, but voices
+     can sound less natural.
+   - *Even out the volume* (on by default): makes quiet and loud parts more even and sets the
+     volume to YouTube's standard (-14 LUFS, with a -1 dBFS peak ceiling). If you turn it off, the
+     audio is only made as loud as possible without clipping.
+3. **Clean audio.** The button stays disabled until a file is chosen. A progress bar shows each
+   step.
+
+When it finishes you get a green banner, two players, **Before** (your original) and **After**
+(the cleaned voice), so you can compare, and two downloads: **Download WAV (best quality)** and
+**Download MP3 (smaller file)**, plus **Open folder**. Both files have the same length as your
+original, so they stay in sync with the video. They are saved in the run's output folder (see
+[Where are my files?](#where-are-my-files)):
+
+| File | What it is |
+| --- | --- |
+| `name.clean.wav` | Cleaned voice, 48 kHz, 16-bit, mono |
+| `name.clean.mp3` | The same, as a 192 kbps MP3 (skipped if your system has no MP3 encoder) |
+
+The "Before" preview is a temporary file and is not saved in the output folder.
+
+How it works: the audio is converted to mono, rumble below 80 Hz is removed, and the neural noise
+remover [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet) (about 9 MB, runs on your CPU)
+takes out the noise. The volume option then applies a gentle leveler that only touches speech
+(never boosting the quiet noise between words), normalises the loudness to -14 LUFS (ITU-R BS.1770-4)
+and finishes with a peak limiter. Long files are processed in 30-second pieces, so hour-long videos
+do not need much memory. The transcription tab keeps its own, lighter noise cleaning.
 
 ## Subtitles for YouTube
 
@@ -124,12 +163,17 @@ Numbers are approximate.
 Translation uses one extra model (NLLB-200 distilled 600M, about 600 MB, about 1.5 GB RAM) that
 downloads the first time you tick a language to translate into.
 
+The noise-removal model for the **Clean audio** tab (DeepFilterNet3, about 9 MB) downloads
+with the other models during the install, or the first time you use the tab if it is missing.
+Once downloaded it works offline.
+
 To download a different model ahead of time: `uv run voxscribe --download-models --model medium`.
 
 ## Where are my files?
 
 In `~/VoxScribe/outputs/` (Windows: `%USERPROFILE%\VoxScribe\outputs`), one folder per run named
-`<file name>-<date>-<time>`. The **Open output folder** button in the app opens it.
+`<file name>-<date>-<time>`. The **Open output folder** button in the app opens it. The
+**Clean audio** tab saves `name.clean.wav` and `name.clean.mp3` there, too.
 
 ## Speed and GPU
 
@@ -153,7 +197,7 @@ loaded from other sites.
 voxscribe                      # start the app (opens your browser)
 voxscribe --no-browser         # start without opening the browser
 voxscribe --port 8080          # choose a port (a free one is picked if 7860 is busy)
-voxscribe --download-models [--model small]
+voxscribe --download-models [--model small]   # speech, translation and noise-removal models
 voxscribe --check              # check that everything needed is installed
 voxscribe --help
 ```
@@ -210,6 +254,8 @@ Visual C++ Runtime even if it is present). `VOXSCRIBE_HOME` changes where `outpu
   `JustFrederik/nllb-200-distilled-600M-ct2-int8`), licensed **CC-BY-NC-4.0**. This license
   allows **non-commercial use only**. If you use VoxScribe commercially, do not use the translation
   feature (transcription and noise cleaning are not affected), or obtain a license that permits it.
+- Noise-removal model (Clean audio tab): **DeepFilterNet3** by Hendrik Schröter
+  (MIT / Apache-2.0), run from the ONNX export `soniqo/DeepFilterNet3-ONNX` (MIT).
 - Other libraries (Gradio, CTranslate2, noisereduce, SciPy and more) keep their own licenses.
 
 ## Development
@@ -217,7 +263,8 @@ Visual C++ Runtime even if it is present). `VOXSCRIBE_HOME` changes where `outpu
 ```sh
 uv sync                              # install everything, including pytest and ruff
 uv run ruff check
-uv run pytest                        # fast tests, no model downloads
+uv run pytest                        # fast tests (one golden test downloads the 9 MB noise model,
+                                     # and is skipped when offline)
 uv run pytest -m e2e                 # real end-to-end run with the tiny model (downloads ~75 MB)
 ```
 

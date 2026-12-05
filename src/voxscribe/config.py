@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 
 WHISPER_SIZES = ["tiny", "base", "small", "medium", "large-v3-turbo"]
@@ -76,3 +77,8 @@ def home_dir() -> Path:
 
 def outputs_dir() -> Path:
     return home_dir() / "outputs"
+
+
+def preview_dir() -> Path:
+    """Temporary folder for the "Before" audio previews (never the outputs folder)."""
+    return Path(tempfile.gettempdir()) / "voxscribe-previews"

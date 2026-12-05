@@ -32,6 +32,7 @@ Repository = "https://github.com/G0m1namm/voxscribe"
 
 [dependency-groups]
 dev = [
+    "pyloudnorm>=0.2.0",
     "pytest>=8",
     "ruff>=0.6",
 ]

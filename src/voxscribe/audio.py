@@ -7,6 +7,7 @@ libraries), so no system ffmpeg is needed and video files work too.
 from __future__ import annotations
 
 from collections.abc import Callable
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +26,10 @@ ProgressFn = Callable[[float, str], None]
 
 class AudioError(Exception):
     """Raised when an input file cannot be decoded into usable audio."""
+
+
+class Mp3Unavailable(Exception):
+    """Raised when the bundled FFmpeg has no MP3 encoder."""
 
 
 def decode(path: str | Path, sampling_rate: int) -> np.ndarray:
@@ -59,6 +64,19 @@ def _denoise(x: np.ndarray, sr: int, strength: float) -> np.ndarray:
     if strength > 0:
         y = nr.reduce_noise(y=y, sr=sr, stationary=False, prop_decrease=float(strength))
     return np.nan_to_num(y)
+
+
+def highpass_inplace(x: np.ndarray, sr: int, cutoff: float = HIGHPASS_HZ) -> np.ndarray:
+    """Causal version of :func:`highpass` that filters a float32 array in place, block by
+    block, so long recordings need no extra full-length copies."""
+    sos = signal.butter(4, cutoff, btype="highpass", fs=sr, output="sos")
+    zi = np.zeros((sos.shape[0], 2))
+    step = 1 << 20
+    for a in range(0, x.size, step):
+        b = min(x.size, a + step)
+        y, zi = signal.sosfilt(sos, x[a:b], zi=zi)
+        x[a:b] = y
+    return x
 
 
 def peak_normalize(x: np.ndarray, target_dbfs: float = TARGET_PEAK_DBFS) -> np.ndarray:
@@ -115,6 +133,37 @@ def write_wav(path: str | Path, x: np.ndarray, sr: int = CLEAN_SR) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     sf.write(str(path), np.clip(x, -1.0, 1.0), sr, subtype="PCM_16")
+    return path
+
+
+def write_mp3(path: str | Path, x: np.ndarray, sr: int = CLEAN_SR, bitrate: int = 192_000) -> Path:
+    """Write mono ``x`` as an MP3 with PyAV (``libmp3lame``). Raises ``Mp3Unavailable``."""
+    import av
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        container = av.open(str(path), "w", format="mp3")
+        stream = container.add_stream("libmp3lame", rate=sr)
+    except Exception as exc:  # codec or muxer missing from this FFmpeg build
+        path.unlink(missing_ok=True)
+        raise Mp3Unavailable(f"MP3 encoding is not available: {exc}") from exc
+    try:
+        stream.bit_rate = bitrate
+        stream.layout = "mono"
+        data = np.clip(np.asarray(x, dtype=np.float32), -1.0, 1.0)
+        step = sr * 10
+        for a in range(0, data.size, step):
+            frame = av.AudioFrame.from_ndarray(
+                data[None, a : a + step], format="flt", layout="mono"
+            )
+            frame.sample_rate = sr
+            frame.pts = a
+            frame.time_base = Fraction(1, sr)
+            container.mux(stream.encode(frame))
+        container.mux(stream.encode(None))
+    finally:
+        container.close()
     return path
 
 

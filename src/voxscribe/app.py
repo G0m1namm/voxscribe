@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import os
 import queue
+import shutil
 import socket
 import subprocess
 import sys
@@ -16,7 +17,16 @@ import gradio as gr
 
 from . import __version__
 from .audio import AudioError
-from .config import DEFAULT_WHISPER, PRIORITY_TARGETS, UI_LANGUAGES, WHISPER_SIZES, outputs_dir
+from .cleaning import DEFAULT_STRENGTH, STRENGTHS, CleanResult, run_clean
+from .config import (
+    DEFAULT_WHISPER,
+    PRIORITY_TARGETS,
+    UI_LANGUAGES,
+    WHISPER_SIZES,
+    outputs_dir,
+    preview_dir,
+)
+from .denoise import DOWNLOAD_SIZE
 from .formats import format_clock
 from .i18n import (
     LANG_NAMES,
@@ -82,6 +92,10 @@ def _footer_html(lang: str) -> str:
 
 def _model_choices(lang: str) -> list[tuple[str, str]]:
     return [(t(lang, f"model_{m}"), m) for m in WHISPER_SIZES]
+
+
+def _level_choices(lang: str) -> list[tuple[str, str]]:
+    return [(t(lang, f"c_level_{k}"), k) for k in STRENGTHS]
 
 
 def _translate_choices(lang: str) -> list[tuple[str, str]]:
@@ -158,7 +172,7 @@ def open_folder(path: str | os.PathLike[str]) -> None:
         subprocess.Popen(["xdg-open", p])
 
 
-def friendly_error(lang: str, exc: Exception) -> str:
+def friendly_error(lang: str, exc: Exception, offline_key: str = "err_offline") -> str:
     if isinstance(exc, AudioError):
         return t(lang, "err_unreadable")
     if isinstance(exc, NoSpeechError):
@@ -166,7 +180,7 @@ def friendly_error(lang: str, exc: Exception) -> str:
     msg = str(exc)
     low = msg.lower()
     if any(w in low for w in ("connection", "offline", "resolve", "huggingface", "hub")):
-        return t(lang, "err_offline")
+        return t(lang, offline_key)
     return t(lang, "err_generic", err=msg[:200])
 
 
@@ -182,6 +196,104 @@ def find_free_port(preferred: int = 7860, host: str = "127.0.0.1") -> int:
             except OSError:
                 continue
     raise OSError("No free network port found")
+
+
+def _stream_job(lang: str, thread: threading.Thread, events: queue.Queue, n_skip: int):
+    """Yield progress cards (plus ``n_skip`` untouched outputs) until the worker thread ends."""
+    skip_rest = [gr.skip()] * n_skip
+    started = time.monotonic()
+    last = (0.0, t(lang, "p_reading"))
+    while thread.is_alive() or not events.empty():
+        try:
+            last = events.get(timeout=0.5)
+            while not events.empty():
+                last = events.get_nowait()
+        except queue.Empty:
+            pass
+        yield (status_html(last[0], last[1], time.monotonic() - started), *skip_rest)
+    thread.join()
+
+
+def clean_state(res: CleanResult, even_out: bool) -> dict:
+    """What the Clean tab remembers about a finished job (plain strings, safe for gr.State)."""
+    return {
+        "out_dir": str(res.out_dir),
+        "wav": str(res.wav_path),
+        "mp3": str(res.mp3_path) if res.mp3_path else None,
+        "before": str(res.before_path) if res.before_path else None,
+        "duration": res.duration,
+        "even_out": bool(even_out),
+    }
+
+
+CLEAN_N_OUTPUTS = 8  # status, results, banner, before, after, wav button, mp3 button, state
+
+
+def process_clean(file, strength, even_out, lang, progress=gr.Progress()):  # noqa: B008
+    """Run the Clean audio job and stream progress; the last yield carries the result."""
+    lang = lang if lang in UI_LANGS else "en"
+    if not file:
+        raise gr.Error(t(lang, "err_nofile"), print_exception=False)
+    in_path = Path(file)
+    clock = {"t0": 0.0, "stage": ""}
+    events: queue.Queue = queue.Queue()
+
+    def on_stage(frac, key, extra):
+        if key != clock["stage"]:
+            clock["stage"] = key
+            clock["t0"] = time.monotonic()
+        if key == "download_denoiser":
+            msg = t(lang, "p_download_denoiser", size=DOWNLOAD_SIZE)
+        elif key == "denoising":
+            pct = int(extra or 0)
+            eta = ""
+            done = pct / 100
+            if done >= 0.05:
+                spent = time.monotonic() - clock["t0"]
+                eta = _eta_text(lang, spent * (1 - done) / done)
+            msg = t(lang, "p_denoising", pct=pct, eta=eta)
+        elif key == "polishing":
+            msg = t(lang, "p_polishing")
+        elif key in ("saving", "done"):
+            msg = t(lang, "p_saving")
+        else:
+            msg = t(lang, "p_reading")
+        events.put((frac, msg))
+        progress(frac, desc=msg)
+
+    outcome: dict = {}
+
+    def worker():
+        try:
+            outcome["res"] = run_clean(
+                in_path,
+                strength=strength if strength in STRENGTHS else DEFAULT_STRENGTH,
+                even_out=bool(even_out),
+                on_stage=on_stage,
+            )
+        except Exception as exc:  # reported below in plain words
+            outcome["err"] = exc
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    yield from _stream_job(lang, thread, events, CLEAN_N_OUTPUTS - 1)
+    if "err" in outcome:
+        yield (gr.update(value=""), *[gr.skip()] * (CLEAN_N_OUTPUTS - 1))
+        exc = outcome["err"]
+        msg = friendly_error(lang, exc, offline_key="err_offline_clean")
+        raise gr.Error(msg, print_exception=False) from exc
+    res: CleanResult = outcome["res"]
+    state = clean_state(res, bool(even_out))
+    yield (
+        gr.update(value=""),
+        gr.update(visible=True),
+        gr.update(value=clean_banner_html(state, lang)),
+        gr.update(value=state["before"], visible=bool(state["before"])),
+        gr.update(value=state["mp3"] or state["wav"]),
+        gr.update(value=state["wav"]),
+        gr.update(value=state["mp3"], visible=bool(state["mp3"])),
+        state,
+    )
 
 
 # ------------------------------------------------------------------------------- UI
@@ -212,89 +324,154 @@ def build_ui(initial_lang: str | None = None) -> gr.Blocks:
                 scale=0,
             )
 
-        # ---- Step 1: file
-        with gr.Column(elem_classes="vs-card"):
-            step1 = gr.HTML(_step_html(lang0, "step1"))
-            file_in = gr.File(
-                label=t(lang0, "file_label"),
-                show_label=False,
-                file_count="single",
-                file_types=FILE_TYPES,
-                type="filepath",
-                elem_id="vs-upload",
-                height=190,
-            )
-            formats = gr.HTML(_formats_html(lang0))
+        with gr.Tabs(elem_id="vs-tabs"):
+            with gr.Tab(t(lang0, "tab_transcribe"), id="transcribe") as tab1:
+                # ---- Step 1: file
+                with gr.Column(elem_classes="vs-card"):
+                    step1 = gr.HTML(_step_html(lang0, "step1"))
+                    file_in = gr.File(
+                        label=t(lang0, "file_label"),
+                        show_label=False,
+                        file_count="single",
+                        file_types=FILE_TYPES,
+                        type="filepath",
+                        elem_id="vs-upload",
+                        height=190,
+                    )
+                    formats = gr.HTML(_formats_html(lang0))
 
-        # ---- Step 2: options
-        with gr.Column(elem_classes="vs-card"):
-            step2 = gr.HTML(_step_html(lang0, "step2"))
-            clean = gr.Checkbox(
-                value=True,
-                label=t(lang0, "clean_label"),
-                info=t(lang0, "clean_info"),
-            )
-            translate = gr.CheckboxGroup(
-                choices=_translate_choices(lang0),
-                value=[],
-                label=t(lang0, "translate_label"),
-                info=t(lang0, "translate_info"),
-            )
-            with gr.Accordion(t(lang0, "adv"), open=False) as adv:
-                model = gr.Dropdown(
-                    choices=_model_choices(lang0),
-                    value=DEFAULT_WHISPER,
-                    label=t(lang0, "model_label"),
-                    info=t(lang0, "model_info"),
-                )
-                strength = gr.Slider(
-                    0.0,
-                    1.0,
-                    value=0.8,
-                    step=0.05,
-                    label=t(lang0, "strength_label"),
-                    info=t(lang0, "strength_info"),
-                )
-                source = gr.Dropdown(
-                    choices=_source_choices(lang0),
-                    value="auto",
-                    label=t(lang0, "source_label"),
-                )
+                # ---- Step 2: options
+                with gr.Column(elem_classes="vs-card"):
+                    step2 = gr.HTML(_step_html(lang0, "step2"))
+                    clean = gr.Checkbox(
+                        value=True,
+                        label=t(lang0, "clean_label"),
+                        info=t(lang0, "clean_info"),
+                    )
+                    translate = gr.CheckboxGroup(
+                        choices=_translate_choices(lang0),
+                        value=[],
+                        label=t(lang0, "translate_label"),
+                        info=t(lang0, "translate_info"),
+                    )
+                    with gr.Accordion(t(lang0, "adv"), open=False) as adv:
+                        model = gr.Dropdown(
+                            choices=_model_choices(lang0),
+                            value=DEFAULT_WHISPER,
+                            label=t(lang0, "model_label"),
+                            info=t(lang0, "model_info"),
+                        )
+                        strength = gr.Slider(
+                            0.0,
+                            1.0,
+                            value=0.8,
+                            step=0.05,
+                            label=t(lang0, "strength_label"),
+                            info=t(lang0, "strength_info"),
+                        )
+                        source = gr.Dropdown(
+                            choices=_source_choices(lang0),
+                            value="auto",
+                            label=t(lang0, "source_label"),
+                        )
 
-        # ---- Step 3: run + results
-        with gr.Column(elem_classes="vs-card"):
-            step3 = gr.HTML(_step_html(lang0, "step3"))
-            run_btn = gr.Button(
-                t(lang0, "run"),
-                variant="primary",
-                size="lg",
-                interactive=False,
-                elem_classes="vs-primary",
-            )
-            hint = gr.HTML(_hint_html(lang0, False))
-            status = gr.HTML('<div style="min-height:4px"></div>', elem_id="vs-status")
+                # ---- Step 3: run + results
+                with gr.Column(elem_classes="vs-card"):
+                    step3 = gr.HTML(_step_html(lang0, "step3"))
+                    run_btn = gr.Button(
+                        t(lang0, "run"),
+                        variant="primary",
+                        size="lg",
+                        interactive=False,
+                        elem_classes="vs-primary",
+                    )
+                    hint = gr.HTML(_hint_html(lang0, False))
+                    status = gr.HTML('<div style="min-height:4px"></div>', elem_id="vs-status")
 
-            with gr.Column(visible=False) as results:
+                    with gr.Column(visible=False) as results:
 
-                @gr.render(inputs=[result_state, lang_toggle])
-                def _render_transcripts(res, lang):
-                    if res:
-                        gr.HTML(banner_html(res, lang))
-                        _render_transcript_tabs(res, lang)
+                        @gr.render(inputs=[result_state, lang_toggle])
+                        def _render_transcripts(res, lang):
+                            if res:
+                                gr.HTML(banner_html(res, lang))
+                                _render_transcript_tabs(res, lang)
 
-                audio_out = gr.Audio(
-                    label=t(lang0, "listen"),
-                    type="filepath",
-                    interactive=False,
-                    show_download_button=False,
-                )
+                        audio_out = gr.Audio(
+                            label=t(lang0, "listen"),
+                            type="filepath",
+                            interactive=False,
+                            show_download_button=False,
+                        )
 
-                @gr.render(inputs=[result_state, lang_toggle])
-                def _render_downloads(res, lang):
-                    if res:
-                        _render_download_buttons(res, lang)
+                        @gr.render(inputs=[result_state, lang_toggle])
+                        def _render_downloads(res, lang):
+                            if res:
+                                _render_download_buttons(res, lang)
 
-                open_btn = gr.Button(t(lang0, "open_folder"), variant="secondary")
+                        open_btn = gr.Button(t(lang0, "open_folder"), variant="secondary")
+            with gr.Tab(t(lang0, "tab_clean"), id="clean") as tab2:
+                clean_state_box = gr.State(None)
+                with gr.Column(elem_classes="vs-card"):
+                    c_step1 = gr.HTML(_step_html(lang0, "step1"))
+                    c_file = gr.File(
+                        label=t(lang0, "file_label"),
+                        show_label=False,
+                        file_count="single",
+                        file_types=FILE_TYPES,
+                        type="filepath",
+                        elem_id="vs-upload-2",
+                        height=190,
+                    )
+                    c_formats = gr.HTML(_formats_html(lang0))
+
+                with gr.Column(elem_classes="vs-card"):
+                    c_step2 = gr.HTML(_step_html(lang0, "step2"))
+                    c_level = gr.Radio(
+                        choices=_level_choices(lang0),
+                        value=DEFAULT_STRENGTH,
+                        label=t(lang0, "c_level_label"),
+                        info=t(lang0, "c_level_info"),
+                    )
+                    c_even = gr.Checkbox(
+                        value=True,
+                        label=t(lang0, "c_even_label"),
+                        info=t(lang0, "c_even_info"),
+                    )
+
+                with gr.Column(elem_classes="vs-card"):
+                    c_step3 = gr.HTML(_step_html(lang0, "c_step3"))
+                    c_run = gr.Button(
+                        t(lang0, "c_run"),
+                        variant="primary",
+                        size="lg",
+                        interactive=False,
+                        elem_classes="vs-primary",
+                    )
+                    c_hint = gr.HTML(_hint_html(lang0, False))
+                    c_status = gr.HTML('<div style="min-height:4px"></div>', elem_id="vs-status-2")
+
+                    with gr.Column(visible=False) as c_results:
+                        c_banner = gr.HTML("")
+                        c_before = gr.Audio(
+                            label=t(lang0, "c_before"),
+                            type="filepath",
+                            interactive=False,
+                            show_download_button=False,
+                        )
+                        c_after = gr.Audio(
+                            label=t(lang0, "c_after"),
+                            type="filepath",
+                            interactive=False,
+                            show_download_button=False,
+                        )
+                        with gr.Row():
+                            c_dl_wav = gr.DownloadButton(
+                                t(lang0, "c_dl_wav"), variant="primary", elem_classes="vs-dl"
+                            )
+                            c_dl_mp3 = gr.DownloadButton(
+                                t(lang0, "c_dl_mp3"), variant="secondary", elem_classes="vs-dl"
+                            )
+                        c_open = gr.Button(t(lang0, "open_folder"), variant="secondary")
 
         footer = gr.HTML(_footer_html(lang0))
 
@@ -412,20 +589,9 @@ def build_ui(initial_lang: str | None = None) -> gr.Blocks:
 
             thread = threading.Thread(target=worker, daemon=True)
             thread.start()
-            skip_rest = [gr.skip()] * (n_outputs - 1)
-            started = time.monotonic()
-            last = (0.0, t(lang, "p_reading"))
-            while thread.is_alive() or not events.empty():
-                try:
-                    last = events.get(timeout=0.5)
-                    while not events.empty():
-                        last = events.get_nowait()
-                except queue.Empty:
-                    pass
-                yield (status_html(last[0], last[1], time.monotonic() - started), *skip_rest)
-            thread.join()
+            yield from _stream_job(lang, thread, events, n_outputs - 1)
             if "err" in outcome:
-                yield (gr.update(value=""), *skip_rest)
+                yield (gr.update(value=""), *[gr.skip()] * (n_outputs - 1))
                 exc = outcome["err"]
                 raise gr.Error(friendly_error(lang, exc), print_exception=False) from exc
             res: PipelineResult = outcome["res"]
@@ -475,7 +641,89 @@ def build_ui(initial_lang: str | None = None) -> gr.Blocks:
 
         open_btn.click(on_open, inputs=[result_state], outputs=None)
 
+        # ------------------------------------------------------------ Clean audio tab
+        def apply_language_clean(lang, has_file, res):
+            lang = lang if lang in UI_LANGS else "en"
+            return [
+                gr.update(label=t(lang, "tab_transcribe")),
+                gr.update(label=t(lang, "tab_clean")),
+                gr.update(value=_step_html(lang, "step1")),
+                gr.update(label=t(lang, "file_label")),
+                gr.update(value=_formats_html(lang)),
+                gr.update(value=_step_html(lang, "step2")),
+                gr.update(
+                    label=t(lang, "c_level_label"),
+                    info=t(lang, "c_level_info"),
+                    choices=_level_choices(lang),
+                ),
+                gr.update(label=t(lang, "c_even_label"), info=t(lang, "c_even_info")),
+                gr.update(value=_step_html(lang, "c_step3")),
+                gr.update(value=t(lang, "c_run")),
+                gr.update(value=_hint_html(lang, bool(has_file))),
+                gr.update(value=clean_banner_html(res, lang) if res else ""),
+                gr.update(label=t(lang, "c_before")),
+                gr.update(label=t(lang, "c_after")),
+                # DownloadButton: "label" is the text, "value" is the file (keep it).
+                gr.update(label=t(lang, "c_dl_wav")),
+                gr.update(label=t(lang, "c_dl_mp3")),
+                gr.update(value=t(lang, "open_folder")),
+            ]
+
+        lang_toggle.change(
+            apply_language_clean,
+            inputs=[lang_toggle, c_file, clean_state_box],
+            outputs=[
+                tab1, tab2, c_step1, c_file, c_formats, c_step2, c_level, c_even, c_step3, c_run,
+                c_hint, c_banner, c_before, c_after, c_dl_wav, c_dl_mp3, c_open,
+            ],
+            queue=False,
+        )  # fmt: skip
+
+        c_file.change(
+            on_file_change,
+            inputs=[c_file, lang_toggle],
+            outputs=[c_run, c_hint],
+            queue=False,
+        )
+
+        c_run.click(
+            on_start,
+            outputs=[c_run, c_results, c_status],
+            queue=False,
+        ).then(
+            process_clean,
+            inputs=[c_file, c_level, c_even, lang_toggle],
+            outputs=[
+                c_status, c_results, c_banner, c_before, c_after, c_dl_wav, c_dl_mp3,
+                clean_state_box,
+            ],
+            show_progress="hidden",
+            api_name="clean_audio",
+        ).then(
+            on_finish,
+            inputs=[c_file],
+            outputs=[c_run],
+            queue=False,
+        )  # fmt: skip
+        c_open.click(on_open, inputs=[clean_state_box], outputs=None)
+
     return demo
+
+
+_CHECK_SVG = (
+    '<svg width="28" height="28" viewBox="0 0 24 24" fill="#1e8e3e" aria-hidden="true">'
+    '<path d="M12 2a10 10 0 100 20 10 10 0 000-20zm-1.6 14.6L6 12.2l1.4-1.4 3 3 6.2-6.2L18 '
+    '9l-7.6 7.6z"/></svg>'
+)
+
+
+def _banner_card(title: str, detail: str, saved: str) -> str:
+    return (
+        f'<div class="vs-banner" role="status">{_CHECK_SVG}'
+        f"<div><b>{html.escape(title)}</b>"
+        f"<span>{html.escape(detail)}"
+        f"<br>{html.escape(saved)}</span></div></div>"
+    )
 
 
 def banner_html(res: dict, lang: str) -> str:
@@ -489,13 +737,16 @@ def banner_html(res: dict, lang: str) -> str:
     )
     detail = t(lang, "done_detail", lang=short_name(lang, src), dur=_fmt_duration(res["duration"]))
     return (
-        '<div class="vs-banner" role="status"><svg width="28" height="28" '
-        'viewBox="0 0 24 24" fill="#1e8e3e" aria-hidden="true"><path d="M12 2a10 10 0 100 '
-        '20 10 10 0 000-20zm-1.6 14.6L6 12.2l1.4-1.4 3 3 6.2-6.2L18 9l-7.6 7.6z"/></svg>'
-        f"<div><b>{html.escape(t(lang, 'done_title'))}</b>"
-        f"<span>{html.escape(detail)}"
-        f"<br>{html.escape(t(lang, 'saved_in', path=res['out_dir']))}</span></div></div>" + warn
+        _banner_card(t(lang, "done_title"), detail, t(lang, "saved_in", path=res["out_dir"])) + warn
     )
+
+
+def clean_banner_html(res: dict, lang: str) -> str:
+    """Success message for the Clean audio tab."""
+    detail = t(lang, "c_done_detail", dur=_fmt_duration(res["duration"]))
+    if res.get("even_out"):
+        detail += " · " + t(lang, "c_done_volume")
+    return _banner_card(t(lang, "c_done_title"), detail, t(lang, "saved_in", path=res["out_dir"]))
 
 
 def _language_order(res: dict) -> list[str]:
@@ -561,6 +812,9 @@ def launch(
     """Launch the app on a free port (opens the browser unless told otherwise)."""
     out = outputs_dir()
     out.mkdir(parents=True, exist_ok=True)
+    previews = preview_dir()
+    shutil.rmtree(previews, ignore_errors=True)  # leftovers of earlier runs
+    previews.mkdir(parents=True, exist_ok=True)
     chosen = find_free_port(port, host)
     if chosen != port:
         print(f"Port {port} is busy, using {chosen} instead.", flush=True)
@@ -571,7 +825,7 @@ def launch(
         server_port=chosen,
         inbrowser=inbrowser,
         share=share,
-        allowed_paths=[str(out)],
+        allowed_paths=[str(out), str(previews)],
         prevent_thread_lock=not block,
         quiet=False,
     )

@@ -11,8 +11,8 @@ DEFAULT_UI_LANG = "en"
 
 TEXT: dict[str, dict[str, str]] = {
     "en": {
-        "tagline": "Turn any video or audio into text, with subtitles and translations. "
-        "Everything stays on your computer.",
+        "tagline": "Turn any video or audio into text, subtitles and translations, or clean up "
+        "its sound. Everything stays on your computer.",
         "step1": "1. Choose your file",
         "drop": "Drop a video or audio file here, or click to choose",
         "formats": "Works with MP3, WAV, M4A, FLAC, MP4, MOV, MKV, WEBM and most other "
@@ -91,10 +91,35 @@ TEXT: dict[str, dict[str, str]] = {
         "err_generic": "Something went wrong ({err}). Please try again, or try a different file.",
         "err_offline": "The speech model isn't downloaded yet and the internet isn't "
         "reachable. Connect to the internet once, then try again.",
+        "tab_transcribe": "Transcribe",
+        "tab_clean": "Clean audio",
+        "c_step3": "3. Clean your audio",
+        "c_level_label": "How much noise to remove",
+        "c_level_info": "Light keeps some natural room sound. Strong removes the most noise, "
+        "but voices can sound less natural.",
+        "c_level_light": "Light",
+        "c_level_medium": "Medium (recommended)",
+        "c_level_strong": "Strong",
+        "c_even_label": "Even out the volume",
+        "c_even_info": "Makes quiet and loud parts more even and sets the volume to YouTube's "
+        "standard. Recommended.",
+        "c_run": "Clean audio",
+        "p_download_denoiser": "Downloading the noise-removal model (one-time, about {size})…",
+        "p_denoising": "Removing background noise… {pct}%{eta}",
+        "p_polishing": "Evening out the volume…",
+        "c_done_title": "All done! Your clean audio is ready.",
+        "c_done_detail": "Length: {dur}",
+        "c_done_volume": "The volume is set to YouTube's standard.",
+        "c_before": "Before",
+        "c_after": "After",
+        "c_dl_wav": "Download WAV (best quality)",
+        "c_dl_mp3": "Download MP3 (smaller file)",
+        "err_offline_clean": "The noise-removal model isn't downloaded yet and the internet isn't "
+        "reachable. Connect to the internet once, then try again.",
     },
     "es": {
-        "tagline": "Convierte cualquier video o audio en texto, con subtítulos y traducciones. "
-        "Todo se queda en tu computadora.",
+        "tagline": "Convierte cualquier video o audio en texto, subtítulos y traducciones, o limpia "
+        "su sonido. Todo se queda en tu computadora.",
         "step1": "1. Elige tu archivo",
         "drop": "Suelta aquí un archivo de video o audio, o haz clic para elegirlo",
         "formats": "Funciona con MP3, WAV, M4A, FLAC, MP4, MOV, MKV, WEBM y la mayoría de "
@@ -179,6 +204,32 @@ TEXT: dict[str, dict[str, str]] = {
         "err_generic": "Algo salió mal ({err}). Inténtalo de nuevo o prueba con otro archivo.",
         "err_offline": "El modelo de voz aún no está descargado y no hay conexión a internet. "
         "Conéctate a internet una vez y vuelve a intentarlo.",
+        "tab_transcribe": "Transcribir",
+        "tab_clean": "Limpiar audio",
+        "c_step3": "3. Limpia tu audio",
+        "c_level_label": "Cuánto ruido quitar",
+        "c_level_info": "Suave conserva algo del sonido natural de la habitación. Fuerte quita "
+        "más ruido, pero las voces pueden sonar menos naturales.",
+        "c_level_light": "Suave",
+        "c_level_medium": "Medio (recomendado)",
+        "c_level_strong": "Fuerte",
+        "c_even_label": "Igualar el volumen",
+        "c_even_info": "Hace más parejas las partes bajas y altas y ajusta el volumen al "
+        "estándar de YouTube. Recomendado.",
+        "c_run": "Limpiar audio",
+        "p_download_denoiser": "Descargando el modelo de limpieza de ruido (solo la primera vez, "
+        "unos {size})…",
+        "p_denoising": "Quitando el ruido de fondo… {pct}%{eta}",
+        "p_polishing": "Igualando el volumen…",
+        "c_done_title": "¡Todo listo! Tu audio limpio está disponible.",
+        "c_done_detail": "Duración: {dur}",
+        "c_done_volume": "El volumen está ajustado al estándar de YouTube.",
+        "c_before": "Antes",
+        "c_after": "Después",
+        "c_dl_wav": "Descargar WAV (mejor calidad)",
+        "c_dl_mp3": "Descargar MP3 (archivo más pequeño)",
+        "err_offline_clean": "El modelo de limpieza de ruido aún no está descargado y no hay "
+        "conexión a internet. Conéctate a internet una vez y vuelve a intentarlo.",
     },
 }
 

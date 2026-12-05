@@ -200,6 +200,11 @@ body, .gradio-container {{ background: #ffffff !important; color: {TEXT}; }}
   flex-direction: row !important; }}
 #vs-lang label {{ border-radius: 999px !important; padding: 4px 14px !important; white-space: nowrap; }}
 
+/* tabs */
+#vs-tabs [role="tab"] {{ font-size: 16px; font-weight: 500; padding: 10px 20px; color: {TEXT_2}; }}
+#vs-tabs [role="tab"].selected {{ color: {BLUE}; }}
+#vs-tabs [role="tab"]:hover {{ color: {BLUE}; background: #f1f6fe; }}
+
 /* cards */
 .vs-card {{
   background: #ffffff; border: 1px solid {BORDER}; border-radius: 8px;
@@ -212,21 +217,21 @@ body, .gradio-container {{ background: #ffffff !important; color: {TEXT}; }}
 .vs-footer {{ text-align: center; font-size: 13px; color: {TEXT_2}; margin-top: 28px; }}
 
 /* upload area */
-#vs-upload {{
+#vs-upload, #vs-upload-2 {{
   border: 2px dashed {BORDER} !important; border-radius: 12px !important;
   background: {SURFACE} !important; min-height: 190px;
   transition: border-color .15s, background .15s;
 }}
-#vs-upload:hover, #vs-upload:focus-within {{ border-color: {BLUE} !important; background: #e8f0fe !important; }}
+#vs-upload:hover, #vs-upload:focus-within, #vs-upload-2:hover, #vs-upload-2:focus-within {{ border-color: {BLUE} !important; background: #e8f0fe !important; }}
 /* replace Gradio's default drop text with plain words (set from i18n via --vs-drop) */
-#vs-upload button > .wrap {{ font-size: 0 !important; gap: 8px; color: {TEXT_2}; }}
-#vs-upload button > .wrap .icon-wrap {{ width: 56px; height: 56px; color: {BLUE}; margin-bottom: 4px; }}
-#vs-upload button > .wrap .or {{ display: none !important; }}
-#vs-upload button > .wrap::after {{
+#vs-upload button > .wrap, #vs-upload-2 button > .wrap {{ font-size: 0 !important; gap: 8px; color: {TEXT_2}; }}
+#vs-upload button > .wrap .icon-wrap, #vs-upload-2 button > .wrap .icon-wrap {{ width: 56px; height: 56px; color: {BLUE}; margin-bottom: 4px; }}
+#vs-upload button > .wrap .or, #vs-upload-2 button > .wrap .or {{ display: none !important; }}
+#vs-upload button > .wrap::after, #vs-upload-2 button > .wrap::after {{
   content: var(--vs-drop); font-size: 18px; line-height: 1.4; color: {TEXT};
   max-width: 460px; text-align: center; padding: 0 12px;
 }}
-#vs-upload .file-preview, #vs-upload table {{ font-size: 15px; }}
+#vs-upload .file-preview, #vs-upload table, #vs-upload-2 .file-preview, #vs-upload-2 table {{ font-size: 15px; }}
 
 input[type="checkbox"], input[type="radio"] {{ border-width: 2px !important; }}
 input[type="checkbox"]:not(:checked) {{ border-color: {TEXT_2} !important; background: #fff !important; }}
@@ -241,7 +246,7 @@ button:disabled, button[disabled] {{ opacity: .45 !important; cursor: not-allowe
 :focus-visible {{ outline: 3px solid #8ab4f8 !important; outline-offset: 2px; }}
 
 /* status / progress */
-#vs-status {{ min-height: 4px; border: none !important; box-shadow: none !important; }}
+#vs-status, #vs-status-2 {{ min-height: 4px; border: none !important; box-shadow: none !important; }}
 .vs-help {{ font-size: 15px; line-height: 1.6; color: {TEXT}; }}
 .vs-help ol {{ padding-left: 22px; margin: 4px 0 10px; }}
 .vs-help li {{ margin: 4px 0; }}
