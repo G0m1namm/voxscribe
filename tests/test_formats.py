@@ -95,6 +95,7 @@ def test_empty_outputs():
 
 def test_youtube_codes():
     assert youtube_code("zh") == "zh-Hans"
+    assert youtube_code("zh-Hant") == "zh-Hant"
     assert youtube_code("es") == "es"
     assert youtube_code("en") == "en"
     assert youtube_code("fr") == "fr"

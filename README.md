@@ -67,7 +67,8 @@ whole screen; it starts in your computer's language.
    button stays disabled until a file is chosen.
 2. **Options.**
    - *Clean background noise* (on by default) makes voices clearer before the text is written.
-   - *Also translate into*: tick Spanish, English, Chinese or any other language you need.
+   - *Also translate into*: tick Spanish, English, Chinese (Traditional 繁體中文 or Simplified
+     简体中文) or any other language you need.
    - *Advanced settings* (closed by default): *Accuracy* (the model size, see below), the noise
      cleaning strength, and the language spoken in the file (detected automatically by default).
 3. **Get your transcript.** Press **Transcribe**. A progress bar shows what is happening and
@@ -128,8 +129,10 @@ Every language is saved as a separate set of files named with the codes YouTube 
 | `name.cleaned.wav` | The cleaned audio (48 kHz, 16-bit WAV) |
 | `name-all.zip` | All of the above in one download |
 
-Chinese uses the code `zh-Hans` (Simplified Chinese). The language of the original audio uses its
-own code, for example `name.es.srt` for a Spanish recording.
+Chinese uses the code `zh-Hant` for Traditional Chinese (繁體中文, Taiwan and Hong Kong) and
+`zh-Hans` for Simplified Chinese (简体中文); YouTube reads the language from the file name. The
+language of the original audio uses its own code, for example `name.es.srt` for a Spanish
+recording.
 
 The subtitle files are written the way YouTube likes them: UTF-8 without BOM, at most two lines per
 caption (about 42 characters per line, 16 to 18 for Chinese), captions between 0.7 and 7 seconds,

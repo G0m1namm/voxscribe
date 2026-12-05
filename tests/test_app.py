@@ -381,3 +381,11 @@ def test_a_failed_job_is_written_to_the_log_with_its_traceback(caplog):
     assert isinstance(outcome["err"], ValueError)
     assert "talk.mp4" in caplog.text and "/x/" not in caplog.text
     assert "Transcribe job failed" in caplog.text and "boom in the speech model" in caplog.text
+
+
+def test_traditional_chinese_is_a_target_but_not_a_source():
+    targets = [code for _name, code in app._translate_choices("en")]
+    sources = [code for _name, code in app._source_choices("en")]
+    assert "zh-Hant" in targets and "zh" in targets
+    assert "zh-Hant" not in sources  # Whisper cannot be told the audio is "zh-Hant"
+    assert "繁體中文" in dict((c, n) for n, c in app._translate_choices("es"))["zh-Hant"]

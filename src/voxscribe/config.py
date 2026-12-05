@@ -24,8 +24,14 @@ UI_LANGUAGES: dict[str, str] = {
     "ko": "Korean",
 }
 
+# Languages offered only as translation targets. Whisper writes spoken Chinese in Simplified
+# characters ("zh"); Traditional Chinese (Taiwan, Hong Kong) comes from the translator.
+TRANSLATION_ONLY: dict[str, str] = {
+    "zh-Hant": "Chinese (Traditional)",
+}
+
 # Priority translation targets, shown first in the UI.
-PRIORITY_TARGETS = ["es", "en", "zh"]
+PRIORITY_TARGETS = ["es", "en", "zh-Hant", "zh"]
 
 # Whisper language code -> NLLB-200 code. Extra entries (after Korean) are only used
 # when Whisper detects one of those languages and the user asks for a translation.
@@ -33,6 +39,7 @@ NLLB_CODES: dict[str, str] = {
     "es": "spa_Latn",
     "en": "eng_Latn",
     "zh": "zho_Hans",
+    "zh-Hant": "zho_Hant",
     "fr": "fra_Latn",
     "pt": "por_Latn",
     "de": "deu_Latn",
@@ -59,7 +66,7 @@ ZH_INITIAL_PROMPT = "以下是普通话的句子。"
 def language_name(code: str | None) -> str:
     if not code:
         return "Unknown"
-    return UI_LANGUAGES.get(code, code)
+    return UI_LANGUAGES.get(code) or TRANSLATION_ONLY.get(code, code)
 
 
 def nllb_code(lang: str) -> str:

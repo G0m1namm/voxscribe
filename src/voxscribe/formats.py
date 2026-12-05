@@ -13,7 +13,7 @@ YOUTUBE_CODES = {"zh": "zh-Hans"}
 
 
 def youtube_code(lang: str) -> str:
-    """``zh`` -> ``zh-Hans``; every other Whisper code is used as is."""
+    """``zh`` -> ``zh-Hans``; every other code (``zh-Hant`` included) is used as is."""
     return YOUTUBE_CODES.get(lang, lang)
 
 

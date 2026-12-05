@@ -22,6 +22,7 @@ from .cleaning import DEFAULT_STRENGTH, STRENGTHS, CleanResult, run_clean
 from .config import (
     DEFAULT_WHISPER,
     PRIORITY_TARGETS,
+    TRANSLATION_ONLY,
     UI_LANGUAGES,
     WHISPER_SIZES,
     outputs_dir,
@@ -58,7 +59,11 @@ VIDEO_EXTS = [
 ]  # fmt: skip
 FILE_TYPES = AUDIO_EXTS + VIDEO_EXTS
 
-TARGET_ORDER = PRIORITY_TARGETS + [c for c in UI_LANGUAGES if c not in PRIORITY_TARGETS]
+TARGET_ORDER = PRIORITY_TARGETS + [
+    c for c in (*UI_LANGUAGES, *TRANSLATION_ONLY) if c not in PRIORITY_TARGETS
+]
+# Languages Whisper can be told the audio is in (no translation-only ones).
+SOURCE_ORDER = [c for c in TARGET_ORDER if c in UI_LANGUAGES]
 LOGO_SVG = (
     '<svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true" fill="#fff">'
     '<rect x="3" y="9" width="2.6" height="6" rx="1.3"/><rect x="7.5" y="5" width="2.6" '
@@ -112,7 +117,7 @@ def _translate_choices(lang: str) -> list[tuple[str, str]]:
 
 
 def _source_choices(lang: str) -> list[tuple[str, str]]:
-    return [(t(lang, "auto"), "auto")] + [(LANG_NAMES[lang][c], c) for c in TARGET_ORDER]
+    return [(t(lang, "auto"), "auto")] + [(LANG_NAMES[lang][c], c) for c in SOURCE_ORDER]
 
 
 def transcript_html(lang: str, segments, copy_done: str) -> str:

@@ -286,7 +286,8 @@ LANG_NAMES: dict[str, dict[str, str]] = {
     "en": {
         "es": "Spanish (Español)",
         "en": "English",
-        "zh": "Chinese – Mandarin (中文)",
+        "zh": "Chinese – Simplified (简体中文)",
+        "zh-Hant": "Chinese – Traditional (繁體中文)",
         "fr": "French (Français)",
         "pt": "Portuguese (Português)",
         "de": "German (Deutsch)",
@@ -297,7 +298,8 @@ LANG_NAMES: dict[str, dict[str, str]] = {
     "es": {
         "es": "Español",
         "en": "Inglés (English)",
-        "zh": "Chino mandarín (中文)",
+        "zh": "Chino simplificado (简体中文)",
+        "zh-Hant": "Chino tradicional (繁體中文)",
         "fr": "Francés (Français)",
         "pt": "Portugués (Português)",
         "de": "Alemán (Deutsch)",
@@ -312,7 +314,8 @@ SHORT_NAMES: dict[str, dict[str, str]] = {
     "en": {
         "es": "Spanish",
         "en": "English",
-        "zh": "Chinese",
+        "zh": "Chinese (Simplified)",
+        "zh-Hant": "Chinese (Traditional)",
         "fr": "French",
         "pt": "Portuguese",
         "de": "German",
@@ -323,7 +326,8 @@ SHORT_NAMES: dict[str, dict[str, str]] = {
     "es": {
         "es": "Español",
         "en": "Inglés",
-        "zh": "Chino",
+        "zh": "Chino simplificado",
+        "zh-Hant": "Chino tradicional",
         "fr": "Francés",
         "pt": "Portugués",
         "de": "Alemán",

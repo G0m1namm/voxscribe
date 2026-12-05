@@ -283,4 +283,5 @@ def normalize_cjk_punctuation(text: str) -> str:
         lambda m: _PUNCT_MAP[m.group(1)],
         text,
     )
+    text = re.sub(rf"(?<={_CJK_CHAR}) +(?={_CJK_CHAR})", "", text)  # "你好， 世界" -> "你好，世界"
     return text.strip()

@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from voxscribe.config import NLLB_CODES, UI_LANGUAGES, nllb_code
+from voxscribe.config import NLLB_CODES, TRANSLATION_ONLY, UI_LANGUAGES, nllb_code
 from voxscribe.transcribe import Segment
 from voxscribe.translate import Translator
 
@@ -44,6 +44,7 @@ def test_language_code_mapping():
     assert nllb_code("es") == "spa_Latn"
     assert nllb_code("en") == "eng_Latn"
     assert nllb_code("zh") == "zho_Hans"
+    assert nllb_code("zh-Hant") == "zho_Hant"
     for whisper, nllb in {
         "fr": "fra_Latn",
         "pt": "por_Latn",
@@ -58,7 +59,19 @@ def test_language_code_mapping():
 
 
 def test_every_ui_language_is_translatable():
-    assert set(UI_LANGUAGES) <= set(NLLB_CODES)
+    assert set(UI_LANGUAGES) | set(TRANSLATION_ONLY) <= set(NLLB_CODES)
+
+
+def test_traditional_chinese_target_uses_zho_hant_and_full_width_punctuation():
+    class EchoCT2(FakeCT2):
+        def translate_batch(self, batch, target_prefix, beam_size, max_decoding_length):
+            self.calls.append({"target_prefix": target_prefix})
+            return [SimpleNamespace(hypotheses=[[*target_prefix[0], "你好,", "世界."]])]
+
+    ct2 = EchoCT2()
+    out = Translator(ct2, FakeSP()).translate_texts(["hello world"], "en", "zh-Hant")
+    assert ct2.calls[0]["target_prefix"] == [["zho_Hant"]]
+    assert out == ["你好，世界。"]
 
 
 def test_tokenization_assembly_and_target_prefix():
