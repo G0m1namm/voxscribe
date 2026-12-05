@@ -67,7 +67,10 @@ function Install-VoxScribeVCRuntime {
         Write-Host ('Microsoft Visual C++ Runtime is already installed (' + $current + ').')
         return
     }
-    if ($current) {
+    if ($current -and $current -ge $minimum) {
+        Write-Host ('Reinstalling the Microsoft Visual C++ Runtime ' + $current + ' (VOXSCRIBE_FORCE_VCREDIST=1).')
+    }
+    elseif ($current) {
         Write-Host ('Microsoft Visual C++ Runtime ' + $current + ' is too old; updating it.')
     }
     else {
