@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: Lint and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --frozen
+      - name: Lint
+        run: uv run ruff check
+      - name: Test
+        run: uv run pytest
+
+  install-unix:
+    name: Installer install.sh (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run install.sh from the checkout
+        env:
+          VOXSCRIBE_SOURCE_DIR: ${{ github.workspace }}
+          VOXSCRIBE_NO_LAUNCH: "1"
+          VOXSCRIBE_SKIP_MODELS: "1"
+        run: sh install.sh
+      - name: Check the installed copy
+        run: |
+          test -x "$HOME/VoxScribe/VoxScribe.command"
+          cd "$HOME/VoxScribe/app"
+          export PATH="$HOME/.local/bin:$PATH"
+          uv run --frozen --no-dev voxscribe --help
+
+  install-windows:
+    name: Installer install.ps1 (windows, PowerShell 5.1)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run install.ps1 from the checkout
+        shell: powershell
+        env:
+          VOXSCRIBE_SOURCE_DIR: ${{ github.workspace }}
+          VOXSCRIBE_NO_LAUNCH: "1"
+          VOXSCRIBE_SKIP_MODELS: "1"
+        run: ./install.ps1
+      - name: Check the installed copy
+        shell: powershell
+        run: |
+          if (-not (Test-Path "$env:USERPROFILE\VoxScribe\VoxScribe.bat")) { throw "launcher missing" }
+          $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
+          Set-Location "$env:USERPROFILE\VoxScribe\app"
+          uv run --frozen --no-dev voxscribe --help
+          if ($LASTEXITCODE -ne 0) { throw "voxscribe --help failed" }

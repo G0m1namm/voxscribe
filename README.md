@@ -1,0 +1,205 @@
+# VoxScribe
+
+Turn any video or audio file into clean text, **YouTube-ready subtitles** and translations.
+Everything runs on your own computer: no cloud, no accounts, no API keys.
+
+VoxScribe cleans background noise, writes the transcript with Whisper
+([faster-whisper](https://github.com/SYSTRAN/faster-whisper)), and can translate it with
+NLLB-200. You use it from a simple web page that opens in your browser.
+
+## Install (one line)
+
+**macOS** (open the *Terminal* app, paste, press Enter):
+
+```sh
+curl -LsSf https://raw.githubusercontent.com/G0m1namm/voxscribe/main/install.sh | sh
+```
+
+**Windows** (open *PowerShell*, paste, press Enter):
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/G0m1namm/voxscribe/main/install.ps1 | iex"
+```
+
+The installer does everything for you:
+
+1. installs [uv](https://docs.astral.sh/uv/) (a small Python manager) if you do not have it;
+2. puts VoxScribe in `~/VoxScribe/app` (Windows: `%USERPROFILE%\VoxScribe\app`);
+3. installs Python 3.12 and the libraries (you do not need Python installed);
+4. downloads the speech and translation models (about 1 GB, one time);
+5. creates a launcher and opens VoxScribe in your browser.
+
+It needs an internet connection only for the install and the model download.
+Running the same command again updates VoxScribe; your results are never touched.
+
+### Open it again later
+
+- **macOS:** double-click `VoxScribe.command` in the `VoxScribe` folder in your home folder.
+  (The first time, macOS may ask you to confirm: right-click, **Open**.)
+- **Windows:** double-click the **VoxScribe** shortcut on your Desktop, or `VoxScribe.bat` in
+  `%USERPROFILE%\VoxScribe`.
+
+A black window stays open while the program runs; close it to stop VoxScribe.
+
+### From a source checkout (developers)
+
+```sh
+git clone https://github.com/G0m1namm/voxscribe && cd voxscribe
+./start.sh          # macOS / Linux  (start.command also works by double-click)
+start.bat           # Windows
+```
+
+or directly: `uv sync && uv run voxscribe`.
+
+## How to use it
+
+The page has three numbered cards. A language switch (English / Espanol) at the top changes the
+whole screen; it starts in your computer's language.
+
+1. **Choose your file.** Drag a video or audio file onto the big box, or click it to browse.
+   MP3, WAV, M4A, FLAC, MP4, MOV, MKV, WEBM and most other formats work. The **Transcribe**
+   button stays disabled until a file is chosen.
+2. **Options.**
+   - *Clean background noise* (on by default) makes voices clearer before the text is written.
+   - *Also translate into*: tick Spanish, English, Chinese or any other language you need.
+   - *Advanced settings* (closed by default): *Accuracy* (the model size, see below), the noise
+     cleaning strength, and the language spoken in the file (detected automatically by default).
+3. **Get your transcript.** Press **Transcribe**. A progress bar shows what is happening and
+   roughly how long is left. The first run downloads the model, which takes longer.
+
+When it finishes you see a green **All done!** banner, one tab per language with the text and
+subtle timestamps, a **Copy text** button, a player with the cleaned audio, download buttons for
+every file and an **Open output folder** button.
+
+## Subtitles for YouTube
+
+Every language is saved as a separate set of files named with the codes YouTube uses:
+
+| File | What it is |
+| --- | --- |
+| `name.es.srt`, `name.en.srt`, `name.zh-Hans.srt` | **Subtitles to upload to YouTube** (the main result) |
+| `name.<lang>.vtt` | The same subtitles as WebVTT |
+| `name.<lang>.txt` | Plain text, one line per phrase, **no timestamps** (for YouTube's *Auto-sync*) |
+| `name.<lang>.timestamps.txt` | Readable transcript with `[hh:mm:ss]` before each line |
+| `name.<lang>.json` | Everything in a machine-readable file |
+| `name.cleaned.wav` | The cleaned audio (48 kHz, 16-bit WAV) |
+| `name-all.zip` | All of the above in one download |
+
+Chinese uses the code `zh-Hans` (Simplified Chinese). The language of the original audio uses its
+own code, for example `name.es.srt` for a Spanish recording.
+
+The subtitle files are written the way YouTube likes them: UTF-8 without BOM, at most two lines per
+caption (about 42 characters per line, 16 to 18 for Chinese), captions between 0.7 and 7 seconds,
+no overlaps and no empty captions. Long sentences are split at natural pauses using word timings.
+
+**To add them to your video:**
+
+1. Open [YouTube Studio](https://studio.youtube.com) and click **Content**.
+2. Click the video, then **Subtitles** in the left menu.
+3. Click **Add language** and choose the language of the file (for example Spanish).
+4. Under **Subtitles** click **Add**, then **Upload file**.
+5. Choose **With timing** and select the `.srt` file for that language.
+6. Click **Publish**.
+
+Repeat for each language; each language is its own file. The same steps are shown in the app under
+**How to add these to YouTube**.
+
+## Models: size, memory and speed
+
+Pick the *Accuracy* in **Advanced settings**. A model downloads the first time you use it.
+Numbers are approximate.
+
+| Setting in the app | Model | Download | Memory (RAM) | Notes |
+| --- | --- | --- | --- | --- |
+| Fastest (draft quality) | `tiny` | 75 MB | about 1 GB | quick drafts, clear speech only |
+| Fast (lower accuracy) | `base` | 145 MB | about 1 GB | |
+| **Balanced (recommended)** | `small` | 500 MB | about 2 GB | good default for most videos |
+| Accurate (slower) | `medium` | 1.5 GB | about 5 GB | noisy audio, accents |
+| Most accurate (slowest) | `large-v3-turbo` | 1.6 GB | about 6 GB | best quality |
+
+Translation uses one extra model (NLLB-200 distilled 600M, about 600 MB, about 1.5 GB RAM) that
+downloads the first time you tick a language to translate into.
+
+To download a different model ahead of time: `uv run voxscribe --download-models --model medium`.
+
+## Where are my files?
+
+In `~/VoxScribe/outputs/` (Windows: `%USERPROFILE%\VoxScribe\outputs`), one folder per run named
+`<file name>-<date>-<time>`. The **Open output folder** button in the app opens it.
+
+## Speed and GPU
+
+VoxScribe works on any computer using the CPU (on Apple Silicon Macs too). If you have an NVIDIA
+graphics card with CUDA drivers installed on Windows or Linux, it is used automatically (float16),
+which is much faster; if the GPU cannot be used it falls back to the CPU without asking you
+anything. Roughly, on a modern laptop CPU the `small` model transcribes about as fast as the
+audio plays or faster.
+
+## Privacy
+
+Your files never leave your computer. Audio cleaning, transcription and translation all run
+locally. The only network use is downloading the models (from Hugging Face) and the installer.
+The app listens on `127.0.0.1` only (the `--share` option, which would create a public link, is off
+unless you explicitly pass it), Gradio analytics are turned off, and no web fonts or scripts are
+loaded from other sites.
+
+## Command line
+
+```
+voxscribe                      # start the app (opens your browser)
+voxscribe --no-browser         # start without opening the browser
+voxscribe --port 8080          # choose a port (a free one is picked if 7860 is busy)
+voxscribe --download-models [--model small]
+voxscribe --help
+```
+
+Environment variables for the installers: `VOXSCRIBE_SOURCE_DIR` (install from a local folder),
+`VOXSCRIBE_NO_LAUNCH=1` (do not start the app at the end), `VOXSCRIBE_SKIP_MODELS=1` (do not
+download models during the install). `VOXSCRIBE_HOME` changes where `outputs/` lives.
+
+## Troubleshooting
+
+- **The page does not open.** Open <http://127.0.0.1:7860> yourself (the port is shown in the
+  black window if 7860 was busy).
+- **macOS says the launcher cannot be opened.** Right-click `VoxScribe.command`, choose **Open**,
+  then **Open** again. You only need to do this once.
+- **Windows SmartScreen or antivirus warns about the script.** The installer is a plain text file
+  you can read first; choose "Run anyway" only if you trust it.
+- **"Could not read this file."** The file may be damaged or an unsupported format. Try opening it in
+  a media player first.
+- **No speech found.** The file is silent or the voice is too quiet. Try turning on noise cleaning
+  or a more accurate model.
+- **Out of memory / very slow.** Choose a smaller model in **Advanced settings**.
+- **The download stops halfway.** Run the install command again; finished downloads are reused.
+- **Translation says a language is not supported.** NLLB does not cover every spoken language;
+  the transcript in the original language is still saved.
+- **Chinese text looks like boxes.** Install a font with Chinese characters on your system.
+
+## Uninstall
+
+1. Delete the `VoxScribe` folder in your home folder (on Windows also the Desktop shortcut).
+   This removes the program and your saved results, so copy anything you want to keep first.
+2. Optional: delete the downloaded models, `~/.cache/huggingface` (Windows:
+   `%USERPROFILE%\.cache\huggingface`). Other programs may share this cache.
+3. Optional: uv itself (`~/.local/bin/uv`) and its Python downloads (`uv cache clean`).
+
+## Licenses
+
+- VoxScribe code: **MIT** (see `LICENSE`).
+- Speech models: OpenAI Whisper (**MIT**), converted for faster-whisper by Systran.
+- Translation model: Meta **NLLB-200** (distilled 600M, CTranslate2 int8 conversion
+  `JustFrederik/nllb-200-distilled-600M-ct2-int8`), licensed **CC-BY-NC-4.0**. This license
+  allows **non-commercial use only**. If you use VoxScribe commercially, do not use the translation
+  feature (transcription and noise cleaning are not affected), or obtain a license that permits it.
+- Other libraries (Gradio, CTranslate2, noisereduce, SciPy and more) keep their own licenses.
+
+## Development
+
+```sh
+uv sync                              # install everything, including pytest and ruff
+uv run ruff check
+uv run pytest                        # fast tests, no model downloads
+uv run pytest -m e2e                 # real end-to-end run with the tiny model (downloads ~75 MB)
+```
+
+CI runs lint and tests on macOS, Windows and Linux, and also runs both installers.

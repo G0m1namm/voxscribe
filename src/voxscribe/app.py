@@ -1,0 +1,580 @@
+"""Gradio user interface (a simple 3-step flow, English / Spanish)."""
+
+from __future__ import annotations
+
+import html
+import os
+import queue
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import gradio as gr
+
+from . import __version__
+from .audio import AudioError
+from .config import DEFAULT_WHISPER, PRIORITY_TARGETS, UI_LANGUAGES, WHISPER_SIZES, outputs_dir
+from .formats import format_clock
+from .i18n import (
+    LANG_NAMES,
+    MODEL_SIZES,
+    UI_LANGS,
+    detect_ui_language,
+    short_name,
+    t,
+)
+from .pipeline import NoSpeechError, PipelineResult, run_pipeline
+from .theme import CSS, HEAD, build_theme
+
+AUDIO_EXTS = [
+    ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".oga", ".opus", ".wma", ".aiff",
+    ".aif", ".amr", ".caf",
+]  # fmt: skip
+VIDEO_EXTS = [
+    ".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".wmv", ".flv", ".mpg", ".mpeg", ".3gp",
+    ".mts", ".m2ts",
+]  # fmt: skip
+FILE_TYPES = AUDIO_EXTS + VIDEO_EXTS
+
+TARGET_ORDER = PRIORITY_TARGETS + [c for c in UI_LANGUAGES if c not in PRIORITY_TARGETS]
+LOGO_SVG = (
+    '<svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true" fill="#fff">'
+    '<rect x="3" y="9" width="2.6" height="6" rx="1.3"/><rect x="7.5" y="5" width="2.6" '
+    'height="14" rx="1.3"/><rect x="12" y="2" width="2.6" height="20" rx="1.3"/>'
+    '<rect x="16.5" y="6" width="2.6" height="12" rx="1.3"/>'
+    '<rect x="21" y="10" width="2" height="4" rx="1"/></svg>'
+)
+
+
+# --------------------------------------------------------------------------- helpers
+def _header_html(lang: str) -> str:
+    return (
+        '<div class="vs-header"><div class="vs-logo">' + LOGO_SVG + "</div><div>"
+        '<h1 class="vs-title">VoxScribe</h1>'
+        f'<p class="vs-tagline">{html.escape(t(lang, "tagline"))}</p></div></div>'
+    )
+
+
+def _step_html(lang: str, key: str) -> str:
+    return f'<h2 class="vs-step">{html.escape(t(lang, key))}</h2>'
+
+
+def _drop_style(lang: str) -> str:
+    text = t(lang, "drop").replace("\\", "\\\\").replace('"', '\\"')
+    return f'<style>:root {{ --vs-drop: "{text}"; }}</style>'
+
+
+def _hint_html(lang: str, has_file: bool) -> str:
+    key = "hint_ready" if has_file else "hint_nofile"
+    return f'<p class="vs-hint">{html.escape(t(lang, key))}</p>'
+
+
+def _formats_html(lang: str) -> str:
+    return f'<p class="vs-formats">{html.escape(t(lang, "formats"))}</p>'
+
+
+def _footer_html(lang: str) -> str:
+    return f'<p class="vs-footer">{html.escape(t(lang, "footer"))} · v{__version__}</p>'
+
+
+def _model_choices(lang: str) -> list[tuple[str, str]]:
+    return [(t(lang, f"model_{m}"), m) for m in WHISPER_SIZES]
+
+
+def _translate_choices(lang: str) -> list[tuple[str, str]]:
+    return [(LANG_NAMES[lang][c], c) for c in TARGET_ORDER]
+
+
+def _source_choices(lang: str) -> list[tuple[str, str]]:
+    return [(t(lang, "auto"), "auto")] + [(LANG_NAMES[lang][c], c) for c in TARGET_ORDER]
+
+
+def _fmt_duration(seconds: float) -> str:
+    hours, rem = divmod(int(seconds), 3600)
+    minutes, secs = divmod(rem, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def status_html(frac: float, message: str, elapsed: float) -> str:
+    """Progress card: plain-words message plus a thin Material-style bar."""
+    pct = int(max(0.0, min(frac, 1.0)) * 100)
+    secs = int(elapsed)
+    clock = f"{secs // 60}:{secs % 60:02d}"
+    return (
+        '<div class="vs-prog" role="status" aria-live="polite">'
+        f'<div class="vs-prog-msg"><span class="vs-spin" aria-hidden="true"></span>'
+        f'<span>{html.escape(message)}</span><span class="vs-prog-time">{clock}</span></div>'
+        f'<div class="vs-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" '
+        f'aria-valuenow="{pct}"><i style="width:{max(pct, 3)}%"></i></div></div>'
+    )
+
+
+def _eta_text(lang: str, seconds: float) -> str:
+    if seconds < 8:
+        return ""
+    if seconds < 90:
+        span = t(lang, "eta_sec", n=int(round(seconds / 5.0) * 5) or 5)
+    else:
+        span = t(lang, "eta_min", n=max(1, round(seconds / 60)))
+    return t(lang, "eta", t=span)
+
+
+def transcript_html(lang: str, segments, copy_done: str) -> str:
+    rows = "".join(
+        f'<div class="vs-row"><span class="vs-ts">{format_clock(s.start)}</span>'
+        f'<span class="vs-tx">{html.escape(s.text)}</span></div>'
+        for s in segments
+    )
+    js = (
+        "(function(b){var t=Array.from(b.closest('.vs-tr').querySelectorAll('.vs-tx'))"
+        ".map(function(e){return e.textContent}).join('\\n');"
+        "function ok(){var o=b.textContent;b.textContent=b.dataset.done;"
+        "setTimeout(function(){b.textContent=o},1800)}"
+        "function fb(){var a=document.createElement('textarea');a.value=t;"
+        "document.body.appendChild(a);a.select();document.execCommand('copy');"
+        "document.body.removeChild(a);ok()}"
+        "if(navigator.clipboard&&navigator.clipboard.writeText){"
+        "navigator.clipboard.writeText(t).then(ok,fb)}else{fb()}})(this)"
+    )
+    return (
+        '<div class="vs-tr"><div class="vs-tr-bar">'
+        f'<button type="button" class="vs-copy" data-done="{html.escape(copy_done, quote=True)}" '
+        f'onclick="{html.escape(js, quote=True)}">{html.escape(t(lang, "copy"))}</button></div>'
+        f'<div class="vs-tr-body" tabindex="0">{rows}</div></div>'
+    )
+
+
+def open_folder(path: str | os.PathLike[str]) -> None:
+    """Show a folder in Finder / Explorer / the default file manager."""
+    p = str(path)
+    if sys.platform == "win32":
+        os.startfile(p)  # type: ignore[attr-defined]  # noqa: S606
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", p])
+    else:
+        subprocess.Popen(["xdg-open", p])
+
+
+def friendly_error(lang: str, exc: Exception) -> str:
+    if isinstance(exc, AudioError):
+        return t(lang, "err_unreadable")
+    if isinstance(exc, NoSpeechError):
+        return t(lang, "err_nospeech")
+    msg = str(exc)
+    low = msg.lower()
+    if any(w in low for w in ("connection", "offline", "resolve", "huggingface", "hub")):
+        return t(lang, "err_offline")
+    return t(lang, "err_generic", err=msg[:200])
+
+
+def find_free_port(preferred: int = 7860, host: str = "127.0.0.1") -> int:
+    """Return ``preferred`` if it is free, otherwise any free port."""
+    for port in (preferred, 0):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            if sys.platform != "win32":  # same setting uvicorn uses; ignores TIME_WAIT leftovers
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind((host, port))
+                return s.getsockname()[1]
+            except OSError:
+                continue
+    raise OSError("No free network port found")
+
+
+# ------------------------------------------------------------------------------- UI
+def build_ui(initial_lang: str | None = None) -> gr.Blocks:
+    """Build (but do not launch) the interface."""
+    lang0 = initial_lang if initial_lang in UI_LANGS else detect_ui_language()
+
+    with gr.Blocks(
+        title="VoxScribe",
+        theme=build_theme(),
+        css=CSS,
+        head=HEAD,
+        analytics_enabled=False,
+        fill_width=False,
+    ) as demo:
+        result_state = gr.State(None)
+        drop_style = gr.HTML(_drop_style(lang0), elem_classes="vs-nostyle")
+
+        with gr.Row(equal_height=True):
+            header = gr.HTML(_header_html(lang0))
+            lang_toggle = gr.Radio(
+                choices=[("English", "en"), ("Español", "es")],
+                value=lang0,
+                show_label=False,
+                container=False,
+                elem_id="vs-lang",
+                min_width=200,
+                scale=0,
+            )
+
+        # ---- Step 1: file
+        with gr.Column(elem_classes="vs-card"):
+            step1 = gr.HTML(_step_html(lang0, "step1"))
+            file_in = gr.File(
+                label=t(lang0, "file_label"),
+                show_label=False,
+                file_count="single",
+                file_types=FILE_TYPES,
+                type="filepath",
+                elem_id="vs-upload",
+                height=190,
+            )
+            formats = gr.HTML(_formats_html(lang0))
+
+        # ---- Step 2: options
+        with gr.Column(elem_classes="vs-card"):
+            step2 = gr.HTML(_step_html(lang0, "step2"))
+            clean = gr.Checkbox(
+                value=True,
+                label=t(lang0, "clean_label"),
+                info=t(lang0, "clean_info"),
+            )
+            translate = gr.CheckboxGroup(
+                choices=_translate_choices(lang0),
+                value=[],
+                label=t(lang0, "translate_label"),
+                info=t(lang0, "translate_info"),
+            )
+            with gr.Accordion(t(lang0, "adv"), open=False) as adv:
+                model = gr.Dropdown(
+                    choices=_model_choices(lang0),
+                    value=DEFAULT_WHISPER,
+                    label=t(lang0, "model_label"),
+                    info=t(lang0, "model_info"),
+                )
+                strength = gr.Slider(
+                    0.0,
+                    1.0,
+                    value=0.8,
+                    step=0.05,
+                    label=t(lang0, "strength_label"),
+                    info=t(lang0, "strength_info"),
+                )
+                source = gr.Dropdown(
+                    choices=_source_choices(lang0),
+                    value="auto",
+                    label=t(lang0, "source_label"),
+                )
+
+        # ---- Step 3: run + results
+        with gr.Column(elem_classes="vs-card"):
+            step3 = gr.HTML(_step_html(lang0, "step3"))
+            run_btn = gr.Button(
+                t(lang0, "run"),
+                variant="primary",
+                size="lg",
+                interactive=False,
+                elem_classes="vs-primary",
+            )
+            hint = gr.HTML(_hint_html(lang0, False))
+            status = gr.HTML('<div style="min-height:4px"></div>', elem_id="vs-status")
+
+            with gr.Column(visible=False) as results:
+
+                @gr.render(inputs=[result_state, lang_toggle])
+                def _render_transcripts(res, lang):
+                    if res:
+                        gr.HTML(banner_html(res, lang))
+                        _render_transcript_tabs(res, lang)
+
+                audio_out = gr.Audio(
+                    label=t(lang0, "listen"),
+                    type="filepath",
+                    interactive=False,
+                    show_download_button=False,
+                )
+
+                @gr.render(inputs=[result_state, lang_toggle])
+                def _render_downloads(res, lang):
+                    if res:
+                        _render_download_buttons(res, lang)
+
+                open_btn = gr.Button(t(lang0, "open_folder"), variant="secondary")
+
+        footer = gr.HTML(_footer_html(lang0))
+
+        # ------------------------------------------------------------ language toggle
+        def apply_language(lang, has_file):
+            lang = lang if lang in UI_LANGS else "en"
+            return [
+                gr.update(value=_drop_style(lang)),
+                gr.update(value=_header_html(lang)),
+                gr.update(value=_step_html(lang, "step1")),
+                gr.update(label=t(lang, "file_label")),
+                gr.update(value=_formats_html(lang)),
+                gr.update(value=_step_html(lang, "step2")),
+                gr.update(label=t(lang, "clean_label"), info=t(lang, "clean_info")),
+                gr.update(
+                    label=t(lang, "translate_label"),
+                    info=t(lang, "translate_info"),
+                    choices=_translate_choices(lang),
+                ),
+                gr.update(label=t(lang, "adv")),
+                gr.update(
+                    label=t(lang, "model_label"),
+                    info=t(lang, "model_info"),
+                    choices=_model_choices(lang),
+                ),
+                gr.update(label=t(lang, "strength_label"), info=t(lang, "strength_info")),
+                gr.update(label=t(lang, "source_label"), choices=_source_choices(lang)),
+                gr.update(value=_step_html(lang, "step3")),
+                gr.update(value=t(lang, "run")),
+                gr.update(value=_hint_html(lang, bool(has_file))),
+                gr.update(label=t(lang, "listen")),
+                gr.update(value=t(lang, "open_folder")),
+                gr.update(value=_footer_html(lang)),
+            ]
+
+        lang_components = [
+            drop_style, header, step1, file_in, formats, step2, clean, translate, adv, model,
+            strength, source, step3, run_btn, hint, audio_out, open_btn, footer,
+        ]  # fmt: skip
+        lang_toggle.change(
+            apply_language,
+            inputs=[lang_toggle, file_in],
+            outputs=lang_components,
+            queue=False,
+        )
+
+        # ---------------------------------------------------- enable button with a file
+        def on_file_change(f, lang):
+            return gr.update(interactive=bool(f)), gr.update(value=_hint_html(lang, bool(f)))
+
+        file_in.change(
+            on_file_change,
+            inputs=[file_in, lang_toggle],
+            outputs=[run_btn, hint],
+            queue=False,
+        )
+
+        # ------------------------------------------------------------------- run job
+        def on_start():
+            return (
+                gr.update(interactive=False),
+                gr.update(visible=False),
+                gr.update(value=None),
+            )
+
+        n_outputs = 4  # status, results, audio, state
+
+        def process(file, clean_audio, strength_v, model_v, source_v, targets, lang,
+                    progress=gr.Progress()):  # fmt: skip  # noqa: B008 (Gradio's own API)
+            lang = lang if lang in UI_LANGS else "en"
+            if not file:
+                raise gr.Error(t(lang, "err_nofile"), print_exception=False)
+            in_path = Path(file)
+            clock = {"t0": 0.0, "stage": ""}
+            events: queue.Queue = queue.Queue()
+
+            def on_stage(frac, key, extra):
+                if key != clock["stage"]:
+                    clock["stage"] = key
+                    clock["t0"] = time.monotonic()
+                if key == "download_model":
+                    msg = t(lang, "p_download_model", size=MODEL_SIZES.get(model_v, ""))
+                elif key == "transcribing":
+                    pct = int(extra or 0)
+                    eta = ""
+                    done = pct / 100
+                    if done >= 0.05:
+                        spent = time.monotonic() - clock["t0"]
+                        eta = _eta_text(lang, spent * (1 - done) / done)
+                    msg = t(lang, "p_transcribing", pct=pct, eta=eta)
+                elif key == "translating":
+                    msg = t(lang, "p_translating", lang=short_name(lang, extra))
+                elif key == "done":
+                    msg = t(lang, "p_saving")
+                else:
+                    msg = t(lang, f"p_{key}")
+                events.put((frac, msg))
+                progress(frac, desc=msg)
+
+            outcome: dict = {}
+
+            def worker():
+                try:
+                    outcome["res"] = run_pipeline(
+                        in_path,
+                        clean=bool(clean_audio),
+                        strength=float(strength_v),
+                        model=model_v,
+                        language=None if source_v in (None, "auto") else source_v,
+                        targets=list(targets or []),
+                        on_stage=on_stage,
+                    )
+                except Exception as exc:  # reported below in plain words
+                    outcome["err"] = exc
+
+            thread = threading.Thread(target=worker, daemon=True)
+            thread.start()
+            skip_rest = [gr.skip()] * (n_outputs - 1)
+            started = time.monotonic()
+            last = (0.0, t(lang, "p_reading"))
+            while thread.is_alive() or not events.empty():
+                try:
+                    last = events.get(timeout=0.5)
+                    while not events.empty():
+                        last = events.get_nowait()
+                except queue.Empty:
+                    pass
+                yield (status_html(last[0], last[1], time.monotonic() - started), *skip_rest)
+            thread.join()
+            if "err" in outcome:
+                yield (gr.update(value=""), *skip_rest)
+                exc = outcome["err"]
+                raise gr.Error(friendly_error(lang, exc), print_exception=False) from exc
+            res: PipelineResult = outcome["res"]
+            state = {
+                "out_dir": str(res.out_dir),
+                "source": res.source_language,
+                "duration": res.duration,
+                "skipped": [tg for tg, _why in res.skipped],
+                "transcripts": res.transcripts,
+                "files": {c: {k: str(v) for k, v in f.items()} for c, f in res.files.items()},
+                "zip": str(res.zip_path),
+                "wav": str(res.cleaned_wav) if res.cleaned_wav else None,
+            }
+            yield (
+                gr.update(value=""),
+                gr.update(visible=True),
+                gr.update(
+                    value=str(res.cleaned_wav) if res.cleaned_wav else None,
+                    visible=bool(res.cleaned_wav),
+                ),
+                state,
+            )
+
+        def on_finish(file):
+            return gr.update(interactive=bool(file))
+
+        run_btn.click(
+            on_start,
+            outputs=[run_btn, results, status],
+            queue=False,
+        ).then(
+            process,
+            inputs=[file_in, clean, strength, model, source, translate, lang_toggle],
+            outputs=[status, results, audio_out, result_state],
+            show_progress="hidden",
+            api_name="transcribe",
+        ).then(
+            on_finish,
+            inputs=[file_in],
+            outputs=[run_btn],
+            queue=False,
+        )  # fmt: skip
+
+        def on_open(res):
+            if res and res.get("out_dir"):
+                open_folder(res["out_dir"])
+
+        open_btn.click(on_open, inputs=[result_state], outputs=None)
+
+    return demo
+
+
+def banner_html(res: dict, lang: str) -> str:
+    """Green success message (plus a note for any language that could not be translated)."""
+    src = res["source"]
+    warn = "".join(
+        '<div class="vs-warn">'
+        + html.escape(t(lang, "skipped", lang=short_name(lang, tg), src=short_name(lang, src)))
+        + "</div>"
+        for tg in res.get("skipped", [])
+    )
+    detail = t(lang, "done_detail", lang=short_name(lang, src), dur=_fmt_duration(res["duration"]))
+    return (
+        '<div class="vs-banner" role="status"><svg width="28" height="28" '
+        'viewBox="0 0 24 24" fill="#1e8e3e" aria-hidden="true"><path d="M12 2a10 10 0 100 '
+        '20 10 10 0 000-20zm-1.6 14.6L6 12.2l1.4-1.4 3 3 6.2-6.2L18 9l-7.6 7.6z"/></svg>'
+        f"<div><b>{html.escape(t(lang, 'done_title'))}</b>"
+        f"<span>{html.escape(detail)}"
+        f"<br>{html.escape(t(lang, 'saved_in', path=res['out_dir']))}</span></div></div>" + warn
+    )
+
+
+def _language_order(res: dict) -> list[str]:
+    """Source language first, then the translations in the standard order."""
+    src = res["source"]
+    others = [c for c in res["files"] if c != src]
+    others.sort(key=lambda c: TARGET_ORDER.index(c) if c in TARGET_ORDER else 99)
+    return [src, *others]
+
+
+def _render_transcript_tabs(res: dict, lang: str) -> None:
+    """Called inside ``gr.render``: one tab per language with the readable transcript."""
+    src = res["source"]
+    copied = t(lang, "copied")
+    with gr.Tabs(selected=src):
+        for code in _language_order(res):
+            name = short_name(lang, code)
+            label = t(lang, "orig", lang=name) if code == src else name
+            with gr.Tab(label, id=code):
+                gr.HTML(transcript_html(lang, res["transcripts"][code], copied))
+
+
+def _render_download_buttons(res: dict, lang: str) -> None:
+    """Called inside ``gr.render``: one download button per useful file."""
+    order = _language_order(res)
+    gr.HTML(f'<h3 class="vs-step" style="font-size:16px">{html.escape(t(lang, "downloads"))}</h3>')
+
+    def per_language_row(key: str, file_key: str, variant: str) -> None:
+        with gr.Row():
+            for code in order:
+                gr.DownloadButton(
+                    t(lang, key, lang=short_name(lang, code)),
+                    value=res["files"][code][file_key],
+                    variant=variant,
+                    elem_classes="vs-dl",
+                )
+
+    per_language_row("dl_srt", "srt", "primary")  # the main deliverable
+    per_language_row("dl_txt", "txt", "secondary")
+    with gr.Row():
+        gr.DownloadButton(
+            t(lang, "dl_zip"), value=res["zip"], variant="secondary", elem_classes="vs-dl"
+        )
+        if res.get("wav"):
+            gr.DownloadButton(
+                t(lang, "dl_wav"), value=res["wav"], variant="secondary", elem_classes="vs-dl"
+            )
+    with gr.Accordion(t(lang, "more_formats"), open=False):
+        per_language_row("dl_vtt", "vtt", "secondary")
+        per_language_row("dl_ts", "timestamps", "secondary")
+        per_language_row("dl_json", "json", "secondary")
+    with gr.Accordion(t(lang, "yt_help_title"), open=False):
+        gr.HTML(f'<div class="vs-help">{t(lang, "yt_help")}</div>')
+
+
+def launch(
+    port: int = 7860,
+    host: str = "127.0.0.1",
+    inbrowser: bool = True,
+    share: bool = False,
+    block: bool = True,
+):
+    """Launch the app on a free port (opens the browser unless told otherwise)."""
+    out = outputs_dir()
+    out.mkdir(parents=True, exist_ok=True)
+    chosen = find_free_port(port, host)
+    if chosen != port:
+        print(f"Port {port} is busy, using {chosen} instead.", flush=True)
+    demo = build_ui()
+    demo.queue(default_concurrency_limit=1)
+    return demo.launch(
+        server_name=host,
+        server_port=chosen,
+        inbrowser=inbrowser,
+        share=share,
+        allowed_paths=[str(out)],
+        prevent_thread_lock=not block,
+        quiet=False,
+    )
+
+
+__all__ = ["build_ui", "launch", "find_free_port", "open_folder"]
