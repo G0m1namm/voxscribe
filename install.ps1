@@ -3,7 +3,8 @@
 #   powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/G0m1namm/voxscribe/main/install.ps1 | iex"
 #
 # What it does:
-#   1. installs uv (a small Python manager) if it is missing
+#   1. installs uv (a small Python manager) if it is missing, and the Microsoft
+#      Visual C++ Runtime if it is missing or too old (Windows asks for permission once)
 #   2. downloads VoxScribe into %USERPROFILE%\VoxScribe\app (an older copy is replaced;
 #      %USERPROFILE%\VoxScribe\outputs is never touched)
 #   3. installs the dependencies (uv downloads Python 3.12 by itself)
@@ -15,6 +16,7 @@
 #   VOXSCRIBE_SOURCE_DIR     use this local folder instead of downloading (CI / testing)
 #   VOXSCRIBE_NO_LAUNCH=1    do not start the app at the end
 #   VOXSCRIBE_SKIP_MODELS=1  do not download the models now (they download on first use)
+#   VOXSCRIBE_FORCE_VCREDIST=1  install the Visual C++ Runtime even if it looks present (CI)
 #
 # Notes for maintainers: this file is run through "iex", so it must not use param(),
 # must not call exit, and must stay ASCII-only. Everything lives in one function.
@@ -33,6 +35,58 @@ function Invoke-VoxScribeNative {
         $ErrorActionPreference = $previous
     }
     return $code
+}
+
+function Get-VoxScribeVCRuntimeVersion {
+    # Version of the installed Microsoft Visual C++ 2015-2022 Runtime (x64), or $null.
+    $keys = @(
+        'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\VisualStudio\14.0\VC\Runtimes\x64'
+    )
+    foreach ($key in $keys) {
+        $r = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
+        if ($r -and $r.Installed -eq 1) {
+            return [version]('{0}.{1}.{2}' -f $r.Major, $r.Minor, $r.Bld)
+        }
+    }
+    # Fall back to the DLL itself (some installs do not write the registry key).
+    $dll = Join-Path $env:SystemRoot 'System32\msvcp140_1.dll'
+    if (Test-Path $dll) {
+        $info = (Get-Item $dll).VersionInfo
+        return [version]('{0}.{1}.{2}' -f $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart)
+    }
+    return $null
+}
+
+function Install-VoxScribeVCRuntime {
+    # The speech engine needs the Visual C++ Runtime 14.40 or newer (older ones crash).
+    param([string]$Stage)
+    $minimum = [version]'14.40.0'
+    $current = Get-VoxScribeVCRuntimeVersion
+    if ($current -and $current -ge $minimum -and $env:VOXSCRIBE_FORCE_VCREDIST -ne '1') {
+        Write-Host ('Microsoft Visual C++ Runtime is already installed (' + $current + ').')
+        return
+    }
+    if ($current) {
+        Write-Host ('Microsoft Visual C++ Runtime ' + $current + ' is too old; updating it.')
+    }
+    else {
+        Write-Host 'VoxScribe needs the free Microsoft Visual C++ Runtime. Installing it now.'
+    }
+    Write-Host 'Windows will ask for permission: please click "Yes".'
+    $exe = Join-Path $Stage 'vc_redist.x64.exe'
+    Invoke-WebRequest -Uri 'https://aka.ms/vs/17/release/vc_redist.x64.exe' -OutFile $exe -UseBasicParsing
+    try {
+        $proc = Start-Process -FilePath $exe -ArgumentList '/install', '/quiet', '/norestart' -Verb RunAs -Wait -PassThru
+    }
+    catch {
+        throw 'the Microsoft Visual C++ Runtime was not installed (permission was not given). Run the command again and click "Yes" when Windows asks.'
+    }
+    # 0 = done, 3010 = done (restart suggested), 1638 = a newer version is already installed.
+    if (@(0, 3010, 1638) -notcontains $proc.ExitCode) {
+        throw ('the Microsoft Visual C++ Runtime installer failed (code ' + $proc.ExitCode + '). You can install it by hand from https://aka.ms/vs/17/release/vc_redist.x64.exe and run the command again.')
+    }
+    Write-Host 'Microsoft Visual C++ Runtime is installed.'
 }
 
 function Install-VoxScribe {
@@ -56,7 +110,7 @@ function Install-VoxScribe {
     try {
         # ------------------------------------------------------------ 1. uv
         Write-Host ''
-        Write-Host '==> Step 1 of 5: checking uv'
+        Write-Host '==> Step 1 of 6: checking uv'
         $env:Path = (Join-Path $env:USERPROFILE '.local\bin') + ';' + (Join-Path $env:USERPROFILE '.cargo\bin') + ';' + $env:Path
         if (Get-Command uv -ErrorAction SilentlyContinue) {
             Write-Host ('uv is already installed (' + (& uv --version) + ').')
@@ -70,11 +124,17 @@ function Install-VoxScribe {
             }
         }
 
-        # ------------------------------------------------------------ 2. app files
-        Write-Host ''
-        Write-Host '==> Step 2 of 5: getting VoxScribe'
-        New-Item -ItemType Directory -Force -Path (Join-Path $root 'outputs') | Out-Null
         New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+        # ------------------------------------------------------------ 2. Visual C++ Runtime
+        Write-Host ''
+        Write-Host '==> Step 2 of 6: checking the Microsoft Visual C++ Runtime'
+        Install-VoxScribeVCRuntime -Stage $stage
+
+        # ------------------------------------------------------------ 3. app files
+        Write-Host ''
+        Write-Host '==> Step 3 of 6: getting VoxScribe'
+        New-Item -ItemType Directory -Force -Path (Join-Path $root 'outputs') | Out-Null
         $newApp = Join-Path $stage 'new'
 
         if ($env:VOXSCRIBE_SOURCE_DIR) {
@@ -110,9 +170,9 @@ function Install-VoxScribe {
         }
         Move-Item -Path $newApp -Destination $app
 
-        # ------------------------------------------------------------ 3. dependencies
+        # ------------------------------------------------------------ 4. dependencies
         Write-Host ''
-        Write-Host '==> Step 3 of 5: installing dependencies (a few minutes the first time)'
+        Write-Host '==> Step 4 of 6: installing dependencies (a few minutes the first time)'
         Push-Location $app
         try {
             $code = Invoke-VoxScribeNative 'uv' @('sync', '--frozen', '--no-dev')
@@ -123,14 +183,24 @@ function Install-VoxScribe {
         if ($code -ne 0) {
             throw 'could not install the dependencies.'
         }
+        Push-Location $app
+        try {
+            $code = Invoke-VoxScribeNative 'uv' @('run', '--frozen', '--no-dev', 'voxscribe', '--check')
+        }
+        finally {
+            Pop-Location
+        }
+        if ($code -ne 0) {
+            throw 'VoxScribe was installed but cannot start (see the message above).'
+        }
 
-        # ------------------------------------------------------------ 4. models
+        # ------------------------------------------------------------ 5. models
         Write-Host ''
         if ($env:VOXSCRIBE_SKIP_MODELS -eq '1') {
-            Write-Host '==> Step 4 of 5: skipping the model download (VOXSCRIBE_SKIP_MODELS=1)'
+            Write-Host '==> Step 5 of 6: skipping the model download (VOXSCRIBE_SKIP_MODELS=1)'
         }
         else {
-            Write-Host '==> Step 4 of 5: downloading the speech and translation models (about 1 GB)'
+            Write-Host '==> Step 5 of 6: downloading the speech and translation models (about 1 GB)'
             Push-Location $app
             try {
                 $code = Invoke-VoxScribeNative 'uv' @('run', '--frozen', '--no-dev', 'voxscribe', '--download-models')
@@ -143,9 +213,9 @@ function Install-VoxScribe {
             }
         }
 
-        # ------------------------------------------------------------ 5. launcher + shortcut
+        # ------------------------------------------------------------ 6. launcher + shortcut
         Write-Host ''
-        Write-Host '==> Step 5 of 5: creating the launcher'
+        Write-Host '==> Step 6 of 6: creating the launcher'
         $batLines = @(
             '@echo off',
             'rem Double-click to start VoxScribe.',

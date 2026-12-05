@@ -24,12 +24,16 @@ powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/G0m
 The installer does everything for you:
 
 1. installs [uv](https://docs.astral.sh/uv/) (a small Python manager) if you do not have it;
+   on Windows it also installs the free Microsoft Visual C++ Runtime if it is missing
+   (Windows asks for permission once: click **Yes**);
 2. puts VoxScribe in `~/VoxScribe/app` (Windows: `%USERPROFILE%\VoxScribe\app`);
 3. installs Python 3.12 and the libraries (you do not need Python installed);
 4. downloads the speech and translation models (about 1 GB, one time);
 5. creates a launcher and opens VoxScribe in your browser.
 
-It needs an internet connection only for the install and the model download.
+You do **not** need Python, Git or ffmpeg. You need about 3 GB of free disk space and an
+internet connection for the install and the model download. Windows needs a regular
+Intel/AMD (x64) PC; Windows on ARM (e.g. Snapdragon laptops) is not supported yet.
 Running the same command again updates VoxScribe; your results are never touched.
 
 ### Open it again later
@@ -150,12 +154,14 @@ voxscribe                      # start the app (opens your browser)
 voxscribe --no-browser         # start without opening the browser
 voxscribe --port 8080          # choose a port (a free one is picked if 7860 is busy)
 voxscribe --download-models [--model small]
+voxscribe --check              # check that everything needed is installed
 voxscribe --help
 ```
 
 Environment variables for the installers: `VOXSCRIBE_SOURCE_DIR` (install from a local folder),
 `VOXSCRIBE_NO_LAUNCH=1` (do not start the app at the end), `VOXSCRIBE_SKIP_MODELS=1` (do not
-download models during the install). `VOXSCRIBE_HOME` changes where `outputs/` lives.
+download models during the install), `VOXSCRIBE_FORCE_VCREDIST=1` (Windows: reinstall the
+Visual C++ Runtime even if it is present). `VOXSCRIBE_HOME` changes where `outputs/` lives.
 
 ## Troubleshooting
 
@@ -163,6 +169,9 @@ download models during the install). `VOXSCRIBE_HOME` changes where `outputs/` l
   black window if 7860 was busy).
 - **macOS says the launcher cannot be opened.** Right-click `VoxScribe.command`, choose **Open**,
   then **Open** again. You only need to do this once.
+- **Windows: "VoxScribe cannot start because a free Microsoft component is missing".** Install the
+  [Microsoft Visual C++ Runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) (open the file,
+  click Install), or simply run the install command again.
 - **Windows SmartScreen or antivirus warns about the script.** The installer is a plain text file
   you can read first; choose "Run anyway" only if you trust it.
 - **"Could not read this file."** The file may be damaged or an unsupported format. Try opening it in

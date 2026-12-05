@@ -58,6 +58,8 @@ jobs:
           VOXSCRIBE_SOURCE_DIR: ${{ github.workspace }}
           VOXSCRIBE_NO_LAUNCH: "1"
           VOXSCRIBE_SKIP_MODELS: "1"
+          # GitHub's runners already have the runtime; force the install path so it is tested.
+          VOXSCRIBE_FORCE_VCREDIST: "1"
         run: ./install.ps1
       - name: Check the installed copy
         shell: powershell

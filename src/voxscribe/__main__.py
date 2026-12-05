@@ -35,12 +35,28 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="create a public Gradio link (off by default; sends your files through the internet)",
     )
+    p.add_argument(
+        "--check",
+        action="store_true",
+        help="check that everything needed to run is installed, then exit",
+    )
     p.add_argument("--version", action="version", version=f"voxscribe {__version__}")
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    from .selfcheck import find_problem
+
+    problem = find_problem()
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
+    if args.check:
+        print("Everything VoxScribe needs is installed.")
+        return 0
+
     if args.download_models:
         from .models import download_models
 

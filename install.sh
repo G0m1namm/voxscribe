@@ -91,6 +91,8 @@ mv "$STAGE/new" "$APP" || fail "could not write to $APP."
 # ---------------------------------------------------------------- 3. dependencies
 say "Step 3 of 5: installing dependencies (a few minutes the first time)"
 (cd "$APP" && uv sync --frozen --no-dev) || fail "could not install the dependencies."
+(cd "$APP" && uv run --frozen --no-dev voxscribe --check) ||
+    fail "VoxScribe was installed but cannot start (see the message above)."
 
 # ---------------------------------------------------------------- 4. models
 if [ "${VOXSCRIBE_SKIP_MODELS:-0}" = "1" ]; then
