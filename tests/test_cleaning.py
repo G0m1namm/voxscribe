@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from voxscribe import audio, cleaning, denoise, models
+from voxscribe import audio, cleaning, denoise, models, pipeline
 
 
 @pytest.fixture
@@ -74,8 +74,8 @@ def test_run_clean_writes_files_and_reports_stages(tmp_path, source, stub_denois
     assert "download_denoiser" not in keys
     fracs = [f for f, _, _ in stages]
     assert fracs == sorted(fracs)
-    pcts = [int(e) for _, k, e in stages if k == "denoising"]
-    assert pcts[-1] == 100
+    pcts = [e["pct"] for _, k, e in stages if k == "denoising"]
+    assert pcts[0] == 0 and pcts[-1] == 100 and pcts == sorted(pcts)
 
 
 def test_strength_maps_to_attenuation_limit(tmp_path, source, stub_denoiser):
@@ -148,14 +148,19 @@ def test_cleaning_modules_do_not_import_gradio():
 
 
 def test_download_models_also_fetches_the_denoiser(tmp_path, monkeypatch):
-    import faster_whisper.utils
-    import huggingface_hub
+    from voxscribe import transcribe, translate
 
     fake = tmp_path / "snap"
     fake.mkdir()
     (fake / "deepfilter.onnx").write_bytes(b"x")
-    monkeypatch.setattr(faster_whisper.utils, "download_model", lambda size: str(fake))
-    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda repo: str(fake))
+
+    def fake_whisper(size, on_bytes=None):
+        for done in (0, 750_000_000, 1_500_000_000, 1_600_000_000):
+            on_bytes(done, 1_600_000_000)
+        return str(fake)
+
+    monkeypatch.setattr(transcribe, "resolve_model_path", fake_whisper)
+    monkeypatch.setattr(translate, "resolve_nllb_path", lambda on_bytes=None: fake)
     monkeypatch.setattr(
         denoise, "fetch_model_files", lambda local_only=False: (fake / "deepfilter.onnx", fake)
     )
@@ -163,3 +168,50 @@ def test_download_models_also_fetches_the_denoiser(tmp_path, monkeypatch):
     paths = models.download_models("tiny", log=logs.append)
     assert paths["denoiser"] == str(fake)
     assert any("noise-removal" in line for line in logs)
+    # the installer window is not silent: a line per 10 % step
+    assert "  0% (0 KB of 1.6 GB)" in logs
+    assert "  40% (750 MB of 1.6 GB)" in logs
+    assert "  90% (1.5 GB of 1.6 GB)" in logs
+    assert logs.count("  40% (750 MB of 1.6 GB)") == 1
+
+
+def test_cancelled_clean_leaves_nothing_behind(tmp_path, source, stub_denoiser):
+    def stop_when_saving(frac, key, extra):
+        if key == "polishing":
+            raise pipeline.JobCancelled
+
+    with pytest.raises(pipeline.JobCancelled):
+        cleaning.run_clean(
+            source,
+            output_root=tmp_path / "out",
+            preview_root=tmp_path / "prev",
+            on_stage=stop_when_saving,
+        )
+    assert not (tmp_path / "out").exists()
+    assert list((tmp_path / "prev").iterdir()) == []  # the "before" preview is gone too
+
+
+def test_cancel_in_the_middle_of_saving_removes_the_folder(
+    tmp_path, source, stub_denoiser, monkeypatch
+):
+    def stopped_while_encoding(*_a, **_k):
+        raise pipeline.JobCancelled
+
+    monkeypatch.setattr(audio, "write_mp3", stopped_while_encoding)
+    with pytest.raises(pipeline.JobCancelled):
+        cleaning.run_clean(source, output_root=tmp_path / "out", preview_root=tmp_path / "prev")
+    assert list((tmp_path / "out").iterdir()) == []  # no half-written WAV left in the folder
+
+
+def test_download_stage_reports_no_bytes_for_the_small_denoiser(
+    tmp_path, source, stub_denoiser, monkeypatch
+):
+    monkeypatch.setattr(denoise, "is_model_cached", lambda: False)
+    seen = []
+    cleaning.run_clean(
+        source,
+        output_root=tmp_path / "o",
+        preview_root=tmp_path / "p",
+        on_stage=lambda f, k, e: seen.append((k, e)),
+    )
+    assert ("download_denoiser", None) in seen  # no pct: the card shows a sliding bar

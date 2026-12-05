@@ -15,7 +15,7 @@ import numpy as np
 
 from . import audio, denoise, polish
 from .config import preview_dir
-from .pipeline import StageFn, make_output_dir, safe_stem
+from .pipeline import JobCancelled, StageFn, make_output_dir, safe_stem
 
 log = logging.getLogger(__name__)
 
@@ -67,11 +67,14 @@ def run_clean(
     preview_root: Path | None = None,
     on_stage: StageFn | None = None,
 ) -> CleanResult:
-    """Clean the voice in a video/audio file. Raises ``AudioError`` on unreadable input."""
+    """Clean the voice in a video/audio file. Raises ``AudioError`` on unreadable input.
+
+    If ``on_stage`` raises :class:`JobCancelled` the job stops and leaves no files behind.
+    """
     if strength not in STRENGTHS:
         raise ValueError(f"Unknown strength '{strength}'. Choose one of: {', '.join(STRENGTHS)}")
 
-    def stage(frac: float, key: str, extra: str | None = None) -> None:
+    def stage(frac: float, key: str, extra: dict | None = None) -> None:
         if on_stage:
             on_stage(min(max(frac, 0.0), 1.0), key, extra)
 
@@ -84,44 +87,48 @@ def run_clean(
     duration = x.size / audio.CLEAN_SR
     before_path = _write_preview(x, stem, preview_root)
     loudness_before = _lufs(x)
-
-    # 2) Noise removal.
-    if not denoise.is_model_cached():
-        stage(0.05, "download_denoiser")
-    stage(0.08, "denoising", "0")
-    # Memory: the steps below work in place, so at most two copies of the audio exist at
-    # once (the input and the noise-removed output), even for hour-long recordings.
-    audio.highpass_inplace(x, audio.CLEAN_SR)
-    x = denoise.denoise(
-        x,
-        STRENGTHS[strength],
-        lambda frac: stage(0.08 + 0.77 * frac, "denoising", str(int(frac * 100))),
-    )
-
-    # 3) Volume.
-    stage(0.86, "polishing")
-    np.nan_to_num(x, copy=False)
-    if even_out:
-        polish.even_out(x, audio.CLEAN_SR, inplace=True)
-    else:
-        peak = float(np.max(np.abs(x))) if x.size else 0.0
-        if peak > 1e-9:
-            x *= np.float32(10 ** (audio.TARGET_PEAK_DBFS / 20) / peak)
-    np.clip(x, -1.0, 1.0, out=x)
-    loudness_after = _lufs(x)
-
-    # 4) Save.
-    stage(0.93, "saving")
-    out_dir = make_output_dir(input_path, output_root)
+    out_dir: Path | None = None
     try:
+        # 2) Noise removal.
+        if not denoise.is_model_cached():
+            stage(0.05, "download_denoiser")
+        stage(0.08, "denoising", {"pct": 0})
+        # Memory: the steps below work in place, so at most two copies of the audio exist at
+        # once (the input and the noise-removed output), even for hour-long recordings.
+        audio.highpass_inplace(x, audio.CLEAN_SR)
+        x = denoise.denoise(
+            x,
+            STRENGTHS[strength],
+            lambda frac: stage(0.08 + 0.77 * frac, "denoising", {"pct": frac * 100}),
+        )
+
+        # 3) Volume.
+        stage(0.86, "polishing")
+        np.nan_to_num(x, copy=False)
+        if even_out:
+            polish.even_out(x, audio.CLEAN_SR, inplace=True)
+        else:
+            peak = float(np.max(np.abs(x))) if x.size else 0.0
+            if peak > 1e-9:
+                x *= np.float32(10 ** (audio.TARGET_PEAK_DBFS / 20) / peak)
+        np.clip(x, -1.0, 1.0, out=x)
+        loudness_after = _lufs(x)
+
+        # 4) Save.
+        stage(0.93, "saving")
+        out_dir = make_output_dir(input_path, output_root)
         wav_path = audio.write_wav(out_dir / f"{stem}.clean.wav", x, audio.CLEAN_SR)
         mp3_path: Path | None = None
         try:
             mp3_path = audio.write_mp3(out_dir / f"{stem}.clean.mp3", x, audio.CLEAN_SR)
         except audio.Mp3Unavailable as exc:
             log.warning("Skipping the MP3 file: %s", exc)
-    except Exception:
-        shutil.rmtree(out_dir, ignore_errors=True)
+    except Exception as exc:
+        # Leave nothing behind: not a half-written file, not the "before" preview.
+        if out_dir is not None:
+            shutil.rmtree(out_dir, ignore_errors=True)
+        if isinstance(exc, JobCancelled) and before_path is not None:
+            shutil.rmtree(before_path.parent, ignore_errors=True)
         raise
     stage(1.0, "done")
     return CleanResult(

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .config import NLLB_REPO, nllb_code
 from .cues import is_cjk, normalize_cjk_punctuation
+from .download import BytesFn, snapshot_download_with_progress
 from .transcribe import Segment
 
 ProgressFn = Callable[[float, str], None]
@@ -76,14 +77,14 @@ _translator: Translator | None = None
 _lock = threading.Lock()
 
 
-def resolve_nllb_path() -> Path:
-    """Local folder with the NLLB model; downloads it only if it is not cached."""
+def resolve_nllb_path(on_bytes: BytesFn | None = None) -> Path:
+    """Local folder with the NLLB model; downloads it (with byte progress) only if needed."""
     from huggingface_hub import snapshot_download
 
     try:
         return Path(snapshot_download(NLLB_REPO, local_files_only=True))
     except Exception:
-        return Path(snapshot_download(NLLB_REPO))
+        return Path(snapshot_download_with_progress(NLLB_REPO, on_bytes=on_bytes))
 
 
 def is_nllb_cached() -> bool:

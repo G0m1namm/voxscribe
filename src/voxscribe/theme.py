@@ -174,6 +174,17 @@ HEAD = (
     '<meta name="color-scheme" content="light">'
     "<script>try{var u=new URL(location.href);if(u.searchParams.get('__theme')!=='light')"
     "{u.searchParams.set('__theme','light');location.replace(u.toString())}}catch(e){}</script>"
+    # Browser tab title: the progress card (or the "done" marker) carries the title in
+    # data-title. Scripts inside gr.HTML do not run, so this has to live in the page head.
+    "<script>(function(){var base='VoxScribe';function update(){"
+    "var el=document.querySelector('.vs-prog[data-title]')||"
+    "document.querySelector('.vs-final[data-title]');"
+    "var title=el?el.getAttribute('data-title'):base;"
+    "if(document.title!==title){document.title=title}}"
+    "function start(){update();new MutationObserver(update).observe(document.body,"
+    "{childList:true,subtree:true,attributes:true,attributeFilter:['data-title']})}"
+    "if(document.body){start()}else{document.addEventListener('DOMContentLoaded',start)}"
+    "})()</script>"
 )
 
 CSS = f"""
@@ -247,6 +258,7 @@ button:disabled, button[disabled] {{ opacity: .45 !important; cursor: not-allowe
 
 /* status / progress */
 #vs-status, #vs-status-2 {{ min-height: 4px; border: none !important; box-shadow: none !important; }}
+.vs-stop button, button.vs-stop {{ font-size: 16px !important; min-height: 44px; }}
 .vs-help {{ font-size: 15px; line-height: 1.6; color: {TEXT}; }}
 .vs-help ol {{ padding-left: 22px; margin: 4px 0 10px; }}
 .vs-help li {{ margin: 4px 0; }}
@@ -257,11 +269,27 @@ button:disabled, button[disabled] {{ opacity: .45 !important; cursor: not-allowe
 .vs-prog-time {{ margin-left: auto; color: {TEXT_2}; font-size: 13px;
   font-variant-numeric: tabular-nums; }}
 .vs-bar {{ height: 6px; border-radius: 3px; background: #e8f0fe; overflow: hidden; }}
-.vs-bar i {{ display: block; height: 100%; background: {BLUE}; border-radius: 3px;
-  transition: width .4s ease; }}
+.vs-bar i {{ display: block; height: 100%; background: {BLUE}; border-radius: 3px; }}
+.vs-bar-ind i {{ width: 35%; animation: vs-slide 1.6s ease-in-out infinite; }}
 .vs-spin {{ width: 18px; height: 18px; border-radius: 50%; border: 3px solid #d2e3fc;
   border-top-color: {BLUE}; animation: vs-rot 0.9s linear infinite; flex: none; }}
 @keyframes vs-rot {{ to {{ transform: rotate(360deg); }} }}
+@keyframes vs-slide {{ from {{ transform: translateX(-100%); }} to {{ transform: translateX(290%); }} }}
+.vs-prog-detail {{ margin-top: 8px; font-size: 14px; color: {TEXT_2};
+  font-variant-numeric: tabular-nums; }}
+.vs-prog-line {{ margin-top: 6px; font-size: 14px; font-style: italic; color: {TEXT_2};
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+.vs-prog-hint {{ margin-top: 8px; font-size: 14px; color: #174ea6; background: #e8f0fe;
+  border-radius: 8px; padding: 8px 12px; }}
+.vs-steps {{ display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 14px 0 0;
+  padding: 0; }}
+.vs-steps li {{ font-size: 13px; padding: 3px 10px; border-radius: 999px; color: {TEXT_2};
+  border: 1px solid {BORDER}; }}
+.vs-steps li.done {{ color: #137333; border-color: #ceead6; background: #e6f4ea; }}
+.vs-steps li.now {{ color: #174ea6; border-color: {BLUE}; background: #e8f0fe; font-weight: 500; }}
+.vs-note {{ padding: 12px 16px; border-radius: 8px; background: {SURFACE}; color: {TEXT};
+  border: 1px solid {BORDER}; font-size: 15px; }}
+@media (prefers-reduced-motion: reduce) {{ .vs-spin, .vs-bar-ind i {{ animation-duration: 4s; }} }}
 .vs-banner {{
   display: flex; gap: 12px; align-items: flex-start; padding: 16px; border-radius: 8px;
   background: #e6f4ea; color: #0d652d; border: 1px solid #ceead6;

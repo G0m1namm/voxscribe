@@ -10,7 +10,6 @@ import socket
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 
 import gradio as gr
@@ -26,17 +25,24 @@ from .config import (
     outputs_dir,
     preview_dir,
 )
-from .denoise import DOWNLOAD_SIZE
 from .formats import format_clock
 from .i18n import (
     LANG_NAMES,
-    MODEL_SIZES,
     UI_LANGS,
     detect_ui_language,
     short_name,
     t,
 )
-from .pipeline import NoSpeechError, PipelineResult, run_pipeline
+from .pipeline import JobCancelled, NoSpeechError, PipelineResult, run_pipeline
+from .progress import (
+    JobProgress,
+    clean_steps,
+    done_marker_html,
+    fmt_duration,
+    render_stopping,
+    stopped_html,
+    transcribe_steps,
+)
 from .theme import CSS, HEAD, build_theme
 
 AUDIO_EXTS = [
@@ -106,36 +112,6 @@ def _source_choices(lang: str) -> list[tuple[str, str]]:
     return [(t(lang, "auto"), "auto")] + [(LANG_NAMES[lang][c], c) for c in TARGET_ORDER]
 
 
-def _fmt_duration(seconds: float) -> str:
-    hours, rem = divmod(int(seconds), 3600)
-    minutes, secs = divmod(rem, 60)
-    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
-
-
-def status_html(frac: float, message: str, elapsed: float) -> str:
-    """Progress card: plain-words message plus a thin Material-style bar."""
-    pct = int(max(0.0, min(frac, 1.0)) * 100)
-    secs = int(elapsed)
-    clock = f"{secs // 60}:{secs % 60:02d}"
-    return (
-        '<div class="vs-prog" role="status" aria-live="polite">'
-        f'<div class="vs-prog-msg"><span class="vs-spin" aria-hidden="true"></span>'
-        f'<span>{html.escape(message)}</span><span class="vs-prog-time">{clock}</span></div>'
-        f'<div class="vs-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" '
-        f'aria-valuenow="{pct}"><i style="width:{max(pct, 3)}%"></i></div></div>'
-    )
-
-
-def _eta_text(lang: str, seconds: float) -> str:
-    if seconds < 8:
-        return ""
-    if seconds < 90:
-        span = t(lang, "eta_sec", n=int(round(seconds / 5.0) * 5) or 5)
-    else:
-        span = t(lang, "eta_min", n=max(1, round(seconds / 60)))
-    return t(lang, "eta", t=span)
-
-
 def transcript_html(lang: str, segments, copy_done: str) -> str:
     rows = "".join(
         f'<div class="vs-row"><span class="vs-ts">{format_clock(s.start)}</span>'
@@ -198,19 +174,82 @@ def find_free_port(preferred: int = 7860, host: str = "127.0.0.1") -> int:
     raise OSError("No free network port found")
 
 
-def _stream_job(lang: str, thread: threading.Thread, events: queue.Queue, n_skip: int):
+# Stop buttons: one cancel flag per browser session and tab. A threading.Event cannot live in
+# gr.State (it is deep-copied), so the flags are kept here, keyed by Gradio's session hash.
+_JOBS: dict[str, dict[str, threading.Event]] = {}
+_JOBS_LOCK = threading.Lock()
+
+
+def _session_of(request: gr.Request | None) -> str:
+    return getattr(request, "session_hash", None) or "local"
+
+
+def start_job(session: str, tab: str) -> threading.Event:
+    """Register a running job of ``tab`` for ``session``; the returned flag is set by Stop."""
+    cancel = threading.Event()
+    with _JOBS_LOCK:
+        _JOBS.setdefault(session, {})[tab] = cancel
+    return cancel
+
+
+def end_job(session: str, tab: str, cancel: threading.Event) -> None:
+    with _JOBS_LOCK:
+        jobs = _JOBS.get(session, {})
+        if jobs.get(tab) is cancel:
+            del jobs[tab]
+        if not jobs:
+            _JOBS.pop(session, None)
+
+
+def stop_job(session: str, tab: str) -> bool:
+    """Ask the running job of ``tab`` to stop. False when nothing is running there."""
+    with _JOBS_LOCK:
+        cancel = _JOBS.get(session, {}).get(tab)
+    if cancel is None:
+        return False
+    cancel.set()
+    return True
+
+
+def _stage_reporter(cancel: threading.Event, events: queue.Queue, progress, lang: str):
+    """The ``on_stage`` callback of a worker: stops on request, else queues the report."""
+
+    def on_stage(frac, key, extra):
+        if cancel.is_set() and key != "done":  # a finished job has nothing left to stop
+            raise JobCancelled
+        events.put((key, extra))
+        progress(frac, desc=t(lang, "s_saving" if key == "done" else f"s_{key}"))
+
+    return on_stage
+
+
+def _stream_job(
+    lang: str,
+    thread: threading.Thread,
+    events: queue.Queue,
+    n_skip: int,
+    steps: list[str],
+    cancel: threading.Event,
+):
     """Yield progress cards (plus ``n_skip`` untouched outputs) until the worker thread ends."""
     skip_rest = [gr.skip()] * n_skip
-    started = time.monotonic()
-    last = (0.0, t(lang, "p_reading"))
-    while thread.is_alive() or not events.empty():
-        try:
-            last = events.get(timeout=0.5)
-            while not events.empty():
-                last = events.get_nowait()
-        except queue.Empty:
-            pass
-        yield (status_html(last[0], last[1], time.monotonic() - started), *skip_rest)
+    card = JobProgress(lang, steps)
+    try:
+        while thread.is_alive() or not events.empty():
+            try:
+                card.feed(*events.get(timeout=0.5))
+                while not events.empty():
+                    card.feed(*events.get_nowait())
+            except queue.Empty:
+                pass
+            if cancel.is_set():
+                yield (render_stopping(lang, card.elapsed), *skip_rest)
+            else:
+                yield (card.render(), *skip_rest)
+            thread.join(timeout=0.25)  # at most four cards a second
+    finally:
+        if thread.is_alive():
+            cancel.set()  # the page went away: do not leave the job running
     thread.join()
 
 
@@ -226,41 +265,26 @@ def clean_state(res: CleanResult, even_out: bool) -> dict:
     }
 
 
+TRANSCRIBE_N_OUTPUTS = 4  # status, results, audio, state
 CLEAN_N_OUTPUTS = 8  # status, results, banner, before, after, wav button, mp3 button, state
 
 
-def process_clean(file, strength, even_out, lang, progress=gr.Progress()):  # noqa: B008
+def process_clean(
+    file,
+    strength,
+    even_out,
+    lang,
+    progress=gr.Progress(),  # noqa: B008 (Gradio's own API)
+    request: gr.Request = None,
+):
     """Run the Clean audio job and stream progress; the last yield carries the result."""
     lang = lang if lang in UI_LANGS else "en"
     if not file:
         raise gr.Error(t(lang, "err_nofile"), print_exception=False)
     in_path = Path(file)
-    clock = {"t0": 0.0, "stage": ""}
+    session = _session_of(request)
+    cancel = start_job(session, "clean")
     events: queue.Queue = queue.Queue()
-
-    def on_stage(frac, key, extra):
-        if key != clock["stage"]:
-            clock["stage"] = key
-            clock["t0"] = time.monotonic()
-        if key == "download_denoiser":
-            msg = t(lang, "p_download_denoiser", size=DOWNLOAD_SIZE)
-        elif key == "denoising":
-            pct = int(extra or 0)
-            eta = ""
-            done = pct / 100
-            if done >= 0.05:
-                spent = time.monotonic() - clock["t0"]
-                eta = _eta_text(lang, spent * (1 - done) / done)
-            msg = t(lang, "p_denoising", pct=pct, eta=eta)
-        elif key == "polishing":
-            msg = t(lang, "p_polishing")
-        elif key in ("saving", "done"):
-            msg = t(lang, "p_saving")
-        else:
-            msg = t(lang, "p_reading")
-        events.put((frac, msg))
-        progress(frac, desc=msg)
-
     outcome: dict = {}
 
     def worker():
@@ -269,14 +293,20 @@ def process_clean(file, strength, even_out, lang, progress=gr.Progress()):  # no
                 in_path,
                 strength=strength if strength in STRENGTHS else DEFAULT_STRENGTH,
                 even_out=bool(even_out),
-                on_stage=on_stage,
+                on_stage=_stage_reporter(cancel, events, progress, lang),
             )
         except Exception as exc:  # reported below in plain words
             outcome["err"] = exc
 
     thread = threading.Thread(target=worker, daemon=True)
     thread.start()
-    yield from _stream_job(lang, thread, events, CLEAN_N_OUTPUTS - 1)
+    try:
+        yield from _stream_job(lang, thread, events, CLEAN_N_OUTPUTS - 1, clean_steps(), cancel)
+    finally:
+        end_job(session, "clean", cancel)
+    if isinstance(outcome.get("err"), JobCancelled):
+        yield (stopped_html(lang), *[gr.skip()] * (CLEAN_N_OUTPUTS - 1))
+        return
     if "err" in outcome:
         yield (gr.update(value=""), *[gr.skip()] * (CLEAN_N_OUTPUTS - 1))
         exc = outcome["err"]
@@ -285,13 +315,84 @@ def process_clean(file, strength, even_out, lang, progress=gr.Progress()):  # no
     res: CleanResult = outcome["res"]
     state = clean_state(res, bool(even_out))
     yield (
-        gr.update(value=""),
+        gr.update(value=done_marker_html(lang)),
         gr.update(visible=True),
         gr.update(value=clean_banner_html(state, lang)),
         gr.update(value=state["before"], visible=bool(state["before"])),
         gr.update(value=state["mp3"] or state["wav"]),
         gr.update(value=state["wav"]),
         gr.update(value=state["mp3"], visible=bool(state["mp3"])),
+        state,
+    )
+
+
+def process_transcribe(
+    file,
+    clean_audio,
+    strength_v,
+    model_v,
+    source_v,
+    targets,
+    lang,
+    progress=gr.Progress(),  # noqa: B008 (Gradio's own API)
+    request: gr.Request = None,
+):
+    """Run the Transcribe job and stream progress; the last yield carries the result."""
+    lang = lang if lang in UI_LANGS else "en"
+    if not file:
+        raise gr.Error(t(lang, "err_nofile"), print_exception=False)
+    in_path = Path(file)
+    session = _session_of(request)
+    cancel = start_job(session, "transcribe")
+    events: queue.Queue = queue.Queue()
+    outcome: dict = {}
+
+    def worker():
+        try:
+            outcome["res"] = run_pipeline(
+                in_path,
+                clean=bool(clean_audio),
+                strength=float(strength_v),
+                model=model_v,
+                language=None if source_v in (None, "auto") else source_v,
+                targets=list(targets or []),
+                on_stage=_stage_reporter(cancel, events, progress, lang),
+            )
+        except Exception as exc:  # reported below in plain words
+            outcome["err"] = exc
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    steps = transcribe_steps(bool(clean_audio), bool(targets))
+    try:
+        yield from _stream_job(lang, thread, events, TRANSCRIBE_N_OUTPUTS - 1, steps, cancel)
+    finally:
+        end_job(session, "transcribe", cancel)
+    if isinstance(outcome.get("err"), JobCancelled):
+        yield (stopped_html(lang), *[gr.skip()] * (TRANSCRIBE_N_OUTPUTS - 1))
+        return
+    if "err" in outcome:
+        yield (gr.update(value=""), *[gr.skip()] * (TRANSCRIBE_N_OUTPUTS - 1))
+        exc = outcome["err"]
+        raise gr.Error(friendly_error(lang, exc), print_exception=False) from exc
+    res: PipelineResult = outcome["res"]
+    state = {
+        "out_dir": str(res.out_dir),
+        "source": res.source_language,
+        "duration": res.duration,
+        "skipped": [tg for tg, _why in res.skipped],
+        "transcripts": res.transcripts,
+        "files": {c: {k: str(v) for k, v in f.items()} for c, f in res.files.items()},
+        "zip": str(res.zip_path),
+        "wav": str(res.cleaned_wav) if res.cleaned_wav else None,
+    }
+    yield (
+        gr.update(value=done_marker_html(lang)),
+        gr.update(visible=True),
+        gr.update(
+            value=str(res.cleaned_wav) if res.cleaned_wav else None,
+            visible=bool(res.cleaned_wav),
+        ),
         state,
     )
 
@@ -385,6 +486,9 @@ def build_ui(initial_lang: str | None = None) -> gr.Blocks:
                         interactive=False,
                         elem_classes="vs-primary",
                     )
+                    stop_btn = gr.Button(
+                        t(lang0, "stop"), variant="secondary", visible=False, elem_classes="vs-stop"
+                    )
                     hint = gr.HTML(_hint_html(lang0, False))
                     status = gr.HTML('<div style="min-height:4px"></div>', elem_id="vs-status")
 
@@ -447,6 +551,9 @@ def build_ui(initial_lang: str | None = None) -> gr.Blocks:
                         interactive=False,
                         elem_classes="vs-primary",
                     )
+                    c_stop = gr.Button(
+                        t(lang0, "stop"), variant="secondary", visible=False, elem_classes="vs-stop"
+                    )
                     c_hint = gr.HTML(_hint_html(lang0, False))
                     c_status = gr.HTML('<div style="min-height:4px"></div>', elem_id="vs-status-2")
 
@@ -501,6 +608,7 @@ def build_ui(initial_lang: str | None = None) -> gr.Blocks:
                 gr.update(label=t(lang, "source_label"), choices=_source_choices(lang)),
                 gr.update(value=_step_html(lang, "step3")),
                 gr.update(value=t(lang, "run")),
+                gr.update(value=t(lang, "stop")),
                 gr.update(value=_hint_html(lang, bool(has_file))),
                 gr.update(label=t(lang, "listen")),
                 gr.update(value=t(lang, "open_folder")),
@@ -509,7 +617,7 @@ def build_ui(initial_lang: str | None = None) -> gr.Blocks:
 
         lang_components = [
             drop_style, header, step1, file_in, formats, step2, clean, translate, adv, model,
-            strength, source, step3, run_btn, hint, audio_out, open_btn, footer,
+            strength, source, step3, run_btn, stop_btn, hint, audio_out, open_btn, footer,
         ]  # fmt: skip
         lang_toggle.change(
             apply_language,
@@ -535,95 +643,28 @@ def build_ui(initial_lang: str | None = None) -> gr.Blocks:
                 gr.update(interactive=False),
                 gr.update(visible=False),
                 gr.update(value=None),
+                gr.update(visible=True, interactive=True),  # the Stop button
             )
 
-        n_outputs = 4  # status, results, audio, state
+        def make_on_stop(tab):
+            def on_stop(lang, request: gr.Request = None):
+                """Ask the job of this tab to stop; the card says so until it has."""
+                lang = lang if lang in UI_LANGS else "en"
+                if not stop_job(_session_of(request), tab):
+                    return gr.skip(), gr.skip()
+                return gr.update(value=render_stopping(lang)), gr.update(interactive=False)
 
-        def process(file, clean_audio, strength_v, model_v, source_v, targets, lang,
-                    progress=gr.Progress()):  # fmt: skip  # noqa: B008 (Gradio's own API)
-            lang = lang if lang in UI_LANGS else "en"
-            if not file:
-                raise gr.Error(t(lang, "err_nofile"), print_exception=False)
-            in_path = Path(file)
-            clock = {"t0": 0.0, "stage": ""}
-            events: queue.Queue = queue.Queue()
-
-            def on_stage(frac, key, extra):
-                if key != clock["stage"]:
-                    clock["stage"] = key
-                    clock["t0"] = time.monotonic()
-                if key == "download_model":
-                    msg = t(lang, "p_download_model", size=MODEL_SIZES.get(model_v, ""))
-                elif key == "transcribing":
-                    pct = int(extra or 0)
-                    eta = ""
-                    done = pct / 100
-                    if done >= 0.05:
-                        spent = time.monotonic() - clock["t0"]
-                        eta = _eta_text(lang, spent * (1 - done) / done)
-                    msg = t(lang, "p_transcribing", pct=pct, eta=eta)
-                elif key == "translating":
-                    msg = t(lang, "p_translating", lang=short_name(lang, extra))
-                elif key == "done":
-                    msg = t(lang, "p_saving")
-                else:
-                    msg = t(lang, f"p_{key}")
-                events.put((frac, msg))
-                progress(frac, desc=msg)
-
-            outcome: dict = {}
-
-            def worker():
-                try:
-                    outcome["res"] = run_pipeline(
-                        in_path,
-                        clean=bool(clean_audio),
-                        strength=float(strength_v),
-                        model=model_v,
-                        language=None if source_v in (None, "auto") else source_v,
-                        targets=list(targets or []),
-                        on_stage=on_stage,
-                    )
-                except Exception as exc:  # reported below in plain words
-                    outcome["err"] = exc
-
-            thread = threading.Thread(target=worker, daemon=True)
-            thread.start()
-            yield from _stream_job(lang, thread, events, n_outputs - 1)
-            if "err" in outcome:
-                yield (gr.update(value=""), *[gr.skip()] * (n_outputs - 1))
-                exc = outcome["err"]
-                raise gr.Error(friendly_error(lang, exc), print_exception=False) from exc
-            res: PipelineResult = outcome["res"]
-            state = {
-                "out_dir": str(res.out_dir),
-                "source": res.source_language,
-                "duration": res.duration,
-                "skipped": [tg for tg, _why in res.skipped],
-                "transcripts": res.transcripts,
-                "files": {c: {k: str(v) for k, v in f.items()} for c, f in res.files.items()},
-                "zip": str(res.zip_path),
-                "wav": str(res.cleaned_wav) if res.cleaned_wav else None,
-            }
-            yield (
-                gr.update(value=""),
-                gr.update(visible=True),
-                gr.update(
-                    value=str(res.cleaned_wav) if res.cleaned_wav else None,
-                    visible=bool(res.cleaned_wav),
-                ),
-                state,
-            )
+            return on_stop
 
         def on_finish(file):
-            return gr.update(interactive=bool(file))
+            return gr.update(interactive=bool(file)), gr.update(visible=False)
 
         run_btn.click(
             on_start,
-            outputs=[run_btn, results, status],
+            outputs=[run_btn, results, status, stop_btn],
             queue=False,
         ).then(
-            process,
+            process_transcribe,
             inputs=[file_in, clean, strength, model, source, translate, lang_toggle],
             outputs=[status, results, audio_out, result_state],
             show_progress="hidden",
@@ -631,9 +672,15 @@ def build_ui(initial_lang: str | None = None) -> gr.Blocks:
         ).then(
             on_finish,
             inputs=[file_in],
-            outputs=[run_btn],
+            outputs=[run_btn, stop_btn],
             queue=False,
         )  # fmt: skip
+        stop_btn.click(
+            make_on_stop("transcribe"),
+            inputs=[lang_toggle],
+            outputs=[status, stop_btn],
+            queue=False,
+        )
 
         def on_open(res):
             if res and res.get("out_dir"):
@@ -659,6 +706,7 @@ def build_ui(initial_lang: str | None = None) -> gr.Blocks:
                 gr.update(label=t(lang, "c_even_label"), info=t(lang, "c_even_info")),
                 gr.update(value=_step_html(lang, "c_step3")),
                 gr.update(value=t(lang, "c_run")),
+                gr.update(value=t(lang, "stop")),
                 gr.update(value=_hint_html(lang, bool(has_file))),
                 gr.update(value=clean_banner_html(res, lang) if res else ""),
                 gr.update(label=t(lang, "c_before")),
@@ -674,7 +722,7 @@ def build_ui(initial_lang: str | None = None) -> gr.Blocks:
             inputs=[lang_toggle, c_file, clean_state_box],
             outputs=[
                 tab1, tab2, c_step1, c_file, c_formats, c_step2, c_level, c_even, c_step3, c_run,
-                c_hint, c_banner, c_before, c_after, c_dl_wav, c_dl_mp3, c_open,
+                c_stop, c_hint, c_banner, c_before, c_after, c_dl_wav, c_dl_mp3, c_open,
             ],
             queue=False,
         )  # fmt: skip
@@ -688,7 +736,7 @@ def build_ui(initial_lang: str | None = None) -> gr.Blocks:
 
         c_run.click(
             on_start,
-            outputs=[c_run, c_results, c_status],
+            outputs=[c_run, c_results, c_status, c_stop],
             queue=False,
         ).then(
             process_clean,
@@ -702,9 +750,15 @@ def build_ui(initial_lang: str | None = None) -> gr.Blocks:
         ).then(
             on_finish,
             inputs=[c_file],
-            outputs=[c_run],
+            outputs=[c_run, c_stop],
             queue=False,
         )  # fmt: skip
+        c_stop.click(
+            make_on_stop("clean"),
+            inputs=[lang_toggle],
+            outputs=[c_status, c_stop],
+            queue=False,
+        )
         c_open.click(on_open, inputs=[clean_state_box], outputs=None)
 
     return demo
@@ -735,7 +789,7 @@ def banner_html(res: dict, lang: str) -> str:
         + "</div>"
         for tg in res.get("skipped", [])
     )
-    detail = t(lang, "done_detail", lang=short_name(lang, src), dur=_fmt_duration(res["duration"]))
+    detail = t(lang, "done_detail", lang=short_name(lang, src), dur=fmt_duration(res["duration"]))
     return (
         _banner_card(t(lang, "done_title"), detail, t(lang, "saved_in", path=res["out_dir"])) + warn
     )
@@ -743,7 +797,7 @@ def banner_html(res: dict, lang: str) -> str:
 
 def clean_banner_html(res: dict, lang: str) -> str:
     """Success message for the Clean audio tab."""
-    detail = t(lang, "c_done_detail", dur=_fmt_duration(res["duration"]))
+    detail = t(lang, "c_done_detail", dur=fmt_duration(res["duration"]))
     if res.get("even_out"):
         detail += " · " + t(lang, "c_done_volume")
     return _banner_card(t(lang, "c_done_title"), detail, t(lang, "saved_in", path=res["out_dir"]))
