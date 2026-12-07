@@ -101,7 +101,7 @@ def write_transcript_files(
     source_language: str,
     duration: float,
 ) -> dict[str, Path]:
-    """Write ``<stem>.<yt-code>.{srt,vtt,txt,timestamps.txt,json}``.
+    """Write ``<stem><suffix>.{srt,vtt,txt,timestamps.txt,json}`` (see ``formats.file_suffix``).
 
     ``srt``/``vtt`` use the subtitle cues; ``txt`` is plain text with no timestamps
     (YouTube "Auto-sync"); ``timestamps`` is the ``[hh:mm:ss] text`` reading version.
@@ -113,10 +113,10 @@ def write_transcript_files(
         "timestamps": ("timestamps.txt", formats.to_timestamped_txt(segments)),
         "json": ("json", formats.to_json(segments, lang, source_language, duration, cues)),
     }
-    code = formats.youtube_code(lang)
+    suffix = formats.file_suffix(lang)
     paths: dict[str, Path] = {}
     for key, (ext, text) in contents.items():
-        p = out_dir / f"{stem}.{code}.{ext}"
+        p = out_dir / f"{stem}{suffix}.{ext}"
         formats.write_text(p, text)
         paths[key] = p
     return paths

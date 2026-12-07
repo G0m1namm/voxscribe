@@ -3,6 +3,7 @@ import json
 import pytest
 
 from voxscribe.formats import (
+    file_suffix,
     format_clock,
     format_timestamp,
     to_json,
@@ -99,3 +100,10 @@ def test_youtube_codes():
     assert youtube_code("es") == "es"
     assert youtube_code("en") == "en"
     assert youtube_code("fr") == "fr"
+
+
+def test_file_suffixes():
+    assert file_suffix("zh-Hant") == "_tw"  # Traditional Chinese
+    assert file_suffix("zh") == "_cn"  # Simplified Chinese
+    assert file_suffix("es") == ".es"
+    assert file_suffix("en") == ".en"

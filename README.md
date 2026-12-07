@@ -117,11 +117,11 @@ do not need much memory. The transcription tab keeps its own, lighter noise clea
 
 ## Subtitles for YouTube
 
-Every language is saved as a separate set of files named with the codes YouTube uses:
+Every language is saved as a separate set of files named with its language code:
 
 | File | What it is |
 | --- | --- |
-| `name.es.srt`, `name.en.srt`, `name.zh-Hans.srt` | **Subtitles to upload to YouTube** (the main result) |
+| `name.es.srt`, `name.en.srt`, `name_tw.srt`, `name_cn.srt` | **Subtitles to upload to YouTube** (the main result) |
 | `name.<lang>.vtt` | The same subtitles as WebVTT |
 | `name.<lang>.txt` | Plain text, one line per phrase, **no timestamps** (for YouTube's *Auto-sync*) |
 | `name.<lang>.timestamps.txt` | Readable transcript with `[hh:mm:ss]` before each line |
@@ -129,10 +129,9 @@ Every language is saved as a separate set of files named with the codes YouTube 
 | `name.cleaned.wav` | The cleaned audio (48 kHz, 16-bit WAV) |
 | `name-all.zip` | All of the above in one download |
 
-Chinese uses the code `zh-Hant` for Traditional Chinese (繁體中文, Taiwan and Hong Kong) and
-`zh-Hans` for Simplified Chinese (简体中文); YouTube reads the language from the file name. The
-language of the original audio uses its own code, for example `name.es.srt` for a Spanish
-recording.
+Chinese files end in `_tw` or `_cn`: `name_tw.srt` is Traditional Chinese (繁體中文) and
+`name_cn.srt` is Simplified Chinese (简体中文). The language of the original audio uses its own
+code, for example `name.es.srt` for a Spanish recording.
 
 The subtitle files are written the way YouTube likes them: UTF-8 without BOM, at most two lines per
 caption (about 42 characters per line, 16 to 18 for Chinese), captions between 0.7 and 7 seconds,
