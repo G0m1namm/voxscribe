@@ -136,6 +136,8 @@ code, for example `name.es.srt` for a Spanish recording.
 The subtitle files are written the way YouTube likes them: UTF-8 without BOM, one line per caption
 (at most about 50 characters, 16 for Chinese), captions between 0.7 and 7 seconds,
 no overlaps and no empty captions. Long sentences are split at natural pauses using word timings.
+Chinese subtitles and transcripts leave out commas and full stops, as Chinese subtitles usually
+do: a pause inside a line becomes a space. Question and exclamation marks stay.
 
 **To add them to your video:**
 

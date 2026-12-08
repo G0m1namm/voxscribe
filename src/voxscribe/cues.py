@@ -323,3 +323,39 @@ def normalize_cjk_punctuation(text: str) -> str:
     )
     text = re.sub(rf"(?<={_CJK_CHAR}) +(?={_CJK_CHAR})", "", text)  # "你好， 世界" -> "你好，世界"
     return text.strip()
+
+
+# ---------------------------------------------------------- Chinese subtitles: no punctuation
+# Chinese subtitles usually leave out commas and full stops: a pause inside a line becomes a
+# space and the end of a line has none. ？ and ！ stay, as do quotes and book-title marks.
+_DROPPED = "，。、；：…‧·"
+_CLOSERS = "？！」』”’）》"
+_OPENERS = "「『“‘（《"
+
+
+def is_chinese(lang: str | None) -> bool:
+    return (lang or "").split("-")[0].lower() in {"zh", "yue"}
+
+
+def drop_chinese_punctuation(text: str) -> str:
+    """``"你好，世界。"`` -> ``"你好 世界"``; numbers such as ``3.5`` are left alone."""
+    text = normalize_cjk_punctuation(text)  # ASCII marks after Chinese become full-width first
+    lines = []
+    for line in text.split("\n"):
+        line = re.sub(f"[{_DROPPED}]+", " ", line)
+        line = re.sub(rf"\s+(?=[{_CLOSERS}{_OPENERS}])", "", line)  # quotes need no gap
+        line = re.sub(rf"(?<=[{_OPENERS}{_CLOSERS}])\s+", "", line)
+        line = " ".join(line.split())
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def without_chinese_punctuation(segments: Sequence[Segment]) -> list[Segment]:
+    """The same segments with :func:`drop_chinese_punctuation` applied; empty ones are dropped."""
+    out = []
+    for s in segments:
+        text = drop_chinese_punctuation(s.text)
+        if text:
+            out.append(Segment(s.start, s.end, text, s.words))
+    return out

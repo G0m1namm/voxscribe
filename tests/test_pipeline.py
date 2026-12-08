@@ -299,3 +299,18 @@ def test_cancel_during_the_model_download_reaches_the_caller(tmp_path, wav, monk
         )
     assert calls == ["started"]
     assert list((tmp_path / "o").iterdir()) == []
+
+
+def test_chinese_output_has_no_commas_or_full_stops(tmp_path, wav, fake_models, monkeypatch):
+    class ChineseTranslator:
+        def translate_segments(self, segments, src, tgt, progress=None):
+            return [Segment(s.start, s.end, "你好，世界。") for s in segments]
+
+    monkeypatch.setattr(translate, "get_translator", lambda: ChineseTranslator())
+    res = pipeline.run_pipeline(
+        wav, clean=False, targets=["zh-Hant"], output_root=tmp_path / "out", on_stage=None
+    )
+    assert [s.text for s in res.transcripts["zh-Hant"]] == ["你好 世界", "你好 世界"]
+    for key in ("srt", "vtt", "txt", "timestamps"):
+        text = res.files["zh-Hant"][key].read_text(encoding="utf-8")
+        assert "你好 世界" in text and "，" not in text and "。" not in text

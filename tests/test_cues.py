@@ -10,6 +10,7 @@ from voxscribe.cues import (
     MIN_DUR,
     build_cues,
     build_cues_proportional,
+    drop_chinese_punctuation,
     normalize_cjk_punctuation,
     split_segment,
     wrap_lines,
@@ -228,3 +229,12 @@ def test_vtt_header_and_cues():
     assert vtt.startswith("WEBVTT\n\n")
     assert re.search(r"\d\d:\d\d:\d\d\.\d{3} --> \d\d:\d\d:\d\d\.\d{3}\nHello world", vtt)
     assert vtt.endswith("\n")
+
+
+def test_chinese_punctuation_is_dropped():
+    assert drop_chinese_punctuation("你好，世界。") == "你好 世界"
+    assert drop_chinese_punctuation("首先、然後；最後：完成……") == "首先 然後 最後 完成"
+    assert drop_chinese_punctuation("真的嗎？太好了！") == "真的嗎？太好了！"  # ? and ! stay
+    assert drop_chinese_punctuation("他說：「你好，朋友。」") == "他說「你好 朋友」"
+    assert drop_chinese_punctuation("版本3.5很好,") == "版本3.5很好"  # numbers keep their dot
+    assert drop_chinese_punctuation("。") == ""

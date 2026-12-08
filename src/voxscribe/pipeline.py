@@ -15,7 +15,12 @@ from pathlib import Path
 
 from . import audio, formats, transcribe, translate
 from .config import DEFAULT_WHISPER, NLLB_CODES, outputs_dir
-from .cues import build_cues, build_cues_proportional
+from .cues import (
+    build_cues,
+    build_cues_proportional,
+    is_chinese,
+    without_chinese_punctuation,
+)
 
 # on_stage(overall fraction 0..1, stage key, extra). ``extra`` is None or a dict with any of:
 #   pct         0..100, progress within this step (left out when unknown)
@@ -275,6 +280,13 @@ def run_pipeline(
                 )
                 # Translate whole segments, then split the translation across each segment's time.
                 cues[tgt] = build_cues_proportional(transcripts[tgt], tgt)
+
+        # Chinese subtitles and transcripts leave out commas and full stops. Done last: the
+        # cue splitting above uses the punctuation to find natural breaks.
+        for lang in transcripts:
+            if is_chinese(lang):
+                transcripts[lang] = without_chinese_punctuation(transcripts[lang])
+                cues[lang] = without_chinese_punctuation(cues[lang])
 
         # 5) Save everything.
         stage(0.95, "saving")
