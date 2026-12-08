@@ -1,9 +1,8 @@
 """Turn transcript segments into readable, YouTube-friendly subtitle cues.
 
-Rules (see the constants): at most 2 lines per cue, about 42 characters per line for
-Latin scripts and about 17 for Chinese/Japanese (no spaces, so wrapped by character
-count, preferring to break after punctuation), cues last 0.7-6.5 s, never overlap,
-and are never empty.
+Rules (see the constants): one line per cue, at most about 50 characters for Latin
+scripts and 20 for Chinese/Japanese (no spaces, so split by character count, preferring
+to break after punctuation), cues last 0.7-6.5 s, never overlap, and are never empty.
 
 Source-language cues use Whisper word timestamps when they are available. For text
 without word times (translations) the segment's time span is shared out in proportion
@@ -18,9 +17,9 @@ from dataclasses import dataclass
 
 from .transcribe import Segment
 
-MAX_LINES = 2
-LATIN_LINE = 42
-CJK_LINE = 17
+MAX_LINES = 1  # one line on screen; a longer line would wrap on phones anyway
+LATIN_LINE = 50
+CJK_LINE = 20
 MAX_DUR = 6.5  # target upper bound for a cue
 HARD_MAX_DUR = 7.0  # a single very slow word may stretch a cue up to this
 MIN_DUR = 0.7
@@ -71,7 +70,7 @@ def _ends_with(text: str, chars: set[str]) -> bool:
 def wrap_lines(
     text: str, max_chars: int, cjk: bool, max_lines: int = MAX_LINES
 ) -> list[str] | None:
-    """Wrap ``text`` into at most two balanced lines, or ``None`` if it cannot fit."""
+    """Wrap ``text`` into at most ``max_lines`` (1 or 2) balanced lines, or ``None``."""
     text = " ".join(text.split()) if not cjk else re.sub(r"\s+", " ", text).strip()
     if len(text) <= max_chars:
         return [text]
@@ -170,13 +169,11 @@ def _group(units: list[_Unit], lang: str | None) -> list[Segment]:
     cap = limit * MAX_LINES
     units = _explode_long(units, limit)
 
-    cues: list[Segment] = []
+    groups: list[list[_Unit]] = []
     cur: list[_Unit] = []
 
     def emit(group: list[_Unit]) -> None:
-        text = _join([u.text for u in group], cjk)
-        lines = wrap_lines(text, limit, cjk) or [text]
-        cues.append(Segment(group[0].start, group[-1].end, "\n".join(lines)))
+        groups.append(list(group))
 
     def flush() -> None:
         if cur:
@@ -198,19 +195,60 @@ def _group(units: list[_Unit], lang: str | None) -> list[Segment]:
     for u in units:
         while cur and overflows(u):
             j = best_break()
-            if j is None:
-                flush()
-            else:
+            if j is not None:
                 emit(cur[: j + 1])
                 del cur[: j + 1]
+            elif u.text[:1] in _NO_LINE_START and len(cur) > 1:
+                # "。" may not open a cue: the character before it moves along with it
+                carry = cur.pop()
+                flush()
+                cur.append(carry)
+            else:
+                flush()
         cur.append(u)
         text = _join([x.text for x in cur], cjk)
-        if _ends_with(u.text, _SENT_END) and len(text) >= limit * 0.25:
+        if _ends_with(u.text, _SENT_END) and len(text) >= limit * 0.2:
             flush()
         elif _ends_with(u.text, _CLAUSE_END) and len(text) >= cap * 0.6:
             flush()
     flush()
+    _rebalance(groups, limit, cjk)
+
+    cues: list[Segment] = []
+    for group in groups:
+        text = _join([u.text for u in group], cjk)
+        lines = wrap_lines(text, limit, cjk) or [text]
+        cues.append(Segment(group[0].start, group[-1].end, "\n".join(lines)))
     return cues
+
+
+def _rebalance(groups: list[list[_Unit]], limit: int, cjk: bool) -> None:
+    """Move a forced break (one not at punctuation) to a better place, in place.
+
+    Filling each cue greedily can leave a lone word such as "transcript." as its own,
+    too-short cue. Where a cue had to end mid-sentence, the break between it and the
+    next cue is chosen again over both: after punctuation if possible, else balanced.
+    """
+    pause = _SENT_END | _CLAUSE_END
+
+    def fits(g: list[_Unit]) -> bool:
+        return len(_join([u.text for u in g], cjk)) <= limit and g[-1].end - g[0].start <= MAX_DUR
+
+    for i in range(len(groups) - 1):
+        if _ends_with(groups[i][-1].text, pause):
+            continue
+        both = groups[i] + groups[i + 1]
+        best: tuple[float, int] | None = None
+        for k in range(1, len(both)):
+            a, b = both[:k], both[k:]
+            if b[0].text[:1] in _NO_LINE_START or not (fits(a) and fits(b)):
+                continue
+            diff = abs(len(_join([u.text for u in a], cjk)) - len(_join([u.text for u in b], cjk)))
+            score = diff - (limit if _ends_with(a[-1].text, pause) else 0)
+            if best is None or score < best[0]:
+                best = (score, k)
+        if best is not None:
+            groups[i], groups[i + 1] = both[: best[1]], both[best[1] :]
 
 
 def _finalize(cues: list[Segment]) -> list[Segment]:

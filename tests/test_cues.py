@@ -41,7 +41,7 @@ def assert_valid_cues(cues, lang):
     for c in cues:
         assert c.text == c.text.strip() and c.text, "empty or untrimmed cue"
         lines = c.text.split("\n")
-        assert 1 <= len(lines) <= 2
+        assert len(lines) == 1, "every cue is a single line"
         assert all(ln and ln == ln.strip() for ln in lines)
         assert all(len(ln) <= limit for ln in lines), lines
         dur = c.end - c.start
@@ -72,11 +72,19 @@ def test_short_segment_stays_one_single_line_cue():
 
 
 def test_two_line_wrap_is_balanced_and_within_limit():
-    lines = wrap_lines("one two three four five six seven eight nine ten eleven twelve", 42, False)
+    text = "one two three four five six seven eight nine ten eleven twelve"
+    lines = wrap_lines(text, 42, False, max_lines=2)
     assert lines is not None and len(lines) == 2
     assert all(len(ln) <= 42 for ln in lines)
     assert abs(len(lines[0]) - len(lines[1])) <= 12
-    assert wrap_lines("x" * 100, 42, False) is None  # cannot fit without a hard split
+    assert wrap_lines("x" * 100, 42, False, max_lines=2) is None  # needs a hard split
+    assert wrap_lines(text, 42, False) is None  # one line by default: too long
+
+
+def test_subtitles_are_always_one_line():
+    for lang, text in (("en", LONG_EN), ("zh", LONG_ZH)):
+        out = build_cues_proportional([Segment(0.0, 24.0, text)], lang)
+        assert all("\n" not in c.text for c in out)
 
 
 def test_very_long_token_is_hard_split():
@@ -139,7 +147,7 @@ def test_chinese_wraps_by_character_count_and_prefers_punctuation():
 
 def test_chinese_two_line_split_uses_punctuation():
     text = "今天我们要讲一讲，如何把录音变成文字稿。"  # 20 chars
-    lines = wrap_lines(text, CJK_LINE, True)
+    lines = wrap_lines(text, 17, True, max_lines=2)
     assert lines is not None and len(lines) == 2
     assert lines[0].endswith("，")
     assert not lines[1].startswith(("，", "。"))

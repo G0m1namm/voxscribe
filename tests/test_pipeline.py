@@ -62,8 +62,8 @@ def test_full_run_writes_all_files(tmp_path, wav, fake_models):
     assert list(res.transcripts) == ["en", "es", "zh"]
     assert res.out_dir.parent == tmp_path / "out"
     names = {p.name for p in res.out_dir.iterdir()}
-    # language codes in the file names; Simplified Chinese is _cn
-    for suffix in (".en", ".es", "_cn"):
+    # language codes in the file names; Simplified Chinese is _CN
+    for suffix in (".en", ".es", "_CN"):
         for ext in ("srt", "vtt", "txt", "timestamps.txt", "json"):
             assert f"my talk_ v1_{suffix}.{ext}" in names
     assert not any(".zh." in n for n in names)
@@ -77,7 +77,7 @@ def test_full_run_writes_all_files(tmp_path, wav, fake_models):
     assert res.zip_path.name in names
     with zipfile.ZipFile(res.zip_path) as zf:
         assert len(zf.namelist()) == len(names) - 1  # everything but the zip itself
-        assert "my talk_ v1__cn.srt" in zf.namelist()
+        assert "my talk_ v1__CN.srt" in zf.namelist()
     es = json.loads(res.files["es"]["json"].read_text(encoding="utf-8"))
     assert es["segments"][0]["text"] == "[es] hello"
     assert es["source_language"] == "en"
