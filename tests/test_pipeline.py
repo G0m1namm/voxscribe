@@ -62,11 +62,11 @@ def test_full_run_writes_all_files(tmp_path, wav, fake_models):
     assert list(res.transcripts) == ["en", "es", "zh"]
     assert res.out_dir.parent == tmp_path / "out"
     names = {p.name for p in res.out_dir.iterdir()}
-    # language codes in the file names; Simplified Chinese is _CN
-    for suffix in (".en", ".es", "_CN"):
+    # language codes in capitals in the file names; Simplified Chinese is _CN
+    for suffix in ("_EN", "_ES", "_CN"):
         for ext in ("srt", "vtt", "txt", "timestamps.txt", "json"):
             assert f"my talk_ v1_{suffix}.{ext}" in names
-    assert not any(".zh." in n for n in names)
+    assert not any(".zh." in n or ".en." in n or ".es." in n for n in names)
     # plain txt has no timestamps, the timestamps.txt variant does
     assert res.files["es"]["txt"].read_text(encoding="utf-8") == "[es] hello\n[es] world\n"
     assert res.files["es"]["timestamps"].read_text(encoding="utf-8").startswith("[00:00:00] [es]")

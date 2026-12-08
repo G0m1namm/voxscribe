@@ -105,5 +105,6 @@ def test_youtube_codes():
 def test_file_suffixes():
     assert file_suffix("zh-Hant") == "_TW"  # Traditional Chinese
     assert file_suffix("zh") == "_CN"  # Simplified Chinese
-    assert file_suffix("es") == ".es"
-    assert file_suffix("en") == ".en"
+    assert file_suffix("es") == "_ES"
+    assert file_suffix("en") == "_EN"
+    assert file_suffix("pt") == "_PT"

@@ -12,8 +12,9 @@ from .transcribe import Segment
 YOUTUBE_CODES = {"zh": "zh-Hans"}
 
 
-# Chinese files get a short region tag instead of the code, so the two scripts are easy to tell
-# apart: ``name_TW.srt`` is Traditional Chinese, ``name_CN.srt`` is Simplified Chinese.
+# File names end in ``_`` and the language in capitals: ``name_ES.srt``, ``name_EN.srt``.
+# Chinese gets a region tag so the two scripts are easy to tell apart: ``name_TW.srt`` is
+# Traditional Chinese, ``name_CN.srt`` is Simplified Chinese.
 FILE_SUFFIXES = {"zh-Hant": "_TW", "zh": "_CN"}
 
 
@@ -23,8 +24,8 @@ def youtube_code(lang: str) -> str:
 
 
 def file_suffix(lang: str) -> str:
-    """What follows the name in a file name: ``_TW``, ``_CN``, or ``.es`` for other languages."""
-    return FILE_SUFFIXES.get(lang) or f".{youtube_code(lang)}"
+    """What follows the name in a file name: ``_TW``, ``_CN``, or ``_ES`` for other languages."""
+    return FILE_SUFFIXES.get(lang) or f"_{youtube_code(lang).upper()}"
 
 
 def format_timestamp(seconds: float, decimal_marker: str = ",") -> str:
