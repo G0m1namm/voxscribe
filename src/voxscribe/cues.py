@@ -1,7 +1,7 @@
 """Turn transcript segments into readable, YouTube-friendly subtitle cues.
 
 Rules (see the constants): one line per cue, at most about 50 characters for Latin
-scripts and 20 for Chinese/Japanese (no spaces, so split by character count, preferring
+scripts and 16 for Chinese/Japanese (no spaces, so split by character count, preferring
 to break after punctuation), cues last 0.7-6.5 s, never overlap, and are never empty.
 
 Source-language cues use Whisper word timestamps when they are available. For text
@@ -19,7 +19,7 @@ from .transcribe import Segment
 
 MAX_LINES = 1  # one line on screen; a longer line would wrap on phones anyway
 LATIN_LINE = 50
-CJK_LINE = 20
+CJK_LINE = 16  # Chinese/Japanese characters, punctuation included
 MAX_DUR = 6.5  # target upper bound for a cue
 HARD_MAX_DUR = 7.0  # a single very slow word may stretch a cue up to this
 MIN_DUR = 0.7

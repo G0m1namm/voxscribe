@@ -134,7 +134,7 @@ Chinese files end in `_TW` or `_CN`: `name_TW.srt` is Traditional Chinese (ÁπÅÈ´
 code, for example `name.es.srt` for a Spanish recording.
 
 The subtitle files are written the way YouTube likes them: UTF-8 without BOM, one line per caption
-(at most about 50 characters, 20 for Chinese), captions between 0.7 and 7 seconds,
+(at most about 50 characters, 16 for Chinese), captions between 0.7 and 7 seconds,
 no overlaps and no empty captions. Long sentences are split at natural pauses using word timings.
 
 **To add them to your video:**
